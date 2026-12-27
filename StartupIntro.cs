@@ -8,6 +8,7 @@ using System.Media;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 // Short, original GDI+ animation. The existing app stays underneath the white
 // veil; no browser, external player, network fetch or video codec is involved.
@@ -15,7 +16,9 @@ sealed class StartupIntro : Form {
  internal const double VeilStart=5.35, VeilOpen=5.72, Duration=6.9;
  readonly Form application;
  readonly Image background;
- readonly Bitmap logo;
+ readonly Bitmap logo, backgroundGold;
+ readonly byte[] backgroundGoldAlpha, backgroundGoldPixels;
+ const int GlowWidth=1100, GlowHeight=740;
  readonly Stopwatch clock=new Stopwatch();
  readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer { Interval=16 };
  SoundPlayer sound;
@@ -25,6 +28,7 @@ sealed class StartupIntro : Form {
 
  internal StartupIntro(Form owner,Image logoImage,Image backdrop) {
   application=owner; background=backdrop; logo=RoundLogo(logoImage);
+  backgroundGold=CreateBackgroundGlow(backdrop,out backgroundGoldAlpha,out backgroundGoldPixels);
   FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
   StartPosition=FormStartPosition.Manual;Bounds=owner.Bounds;
   BackColor=Color.FromArgb(4,19,41);DoubleBuffered=true;KeyPreview=true;
@@ -91,7 +95,7 @@ sealed class StartupIntro : Form {
   if(closeApplication && !application.IsDisposed)application.BeginInvoke(new Action(()=>application.Close()));
  }
  protected override void Dispose(bool disposing) {
-  if(disposing){application.LocationChanged-=FollowOwner;application.SizeChanged-=FollowOwner;timer.Dispose();StopSound();logo.Dispose();}
+  if(disposing){application.LocationChanged-=FollowOwner;application.SizeChanged-=FollowOwner;timer.Dispose();StopSound();logo.Dispose();backgroundGold.Dispose();}
   base.Dispose(disposing);
  }
 
@@ -111,7 +115,7 @@ sealed class StartupIntro : Form {
    graphics.ScaleTransform(size.Width/1100f,size.Height/740f);
    if(background!=null)graphics.DrawImage(background,new Rectangle(0,0,1100,740));
    using(var shade=new LinearGradientBrush(new Rectangle(0,0,1100,740),Color.FromArgb(215,2,14,34),Color.FromArgb(140,2,20,44),90f))graphics.FillRectangle(shade,0,0,1100,740);
-   DrawRibbons(graphics,seconds);
+   DrawBackgroundGlow(graphics,seconds);
    DrawLogo(graphics,seconds);
    DrawParticles(graphics,seconds);
    int veil=(int)(255*Ease((seconds-VeilStart)/(VeilOpen-VeilStart)));
@@ -119,32 +123,60 @@ sealed class StartupIntro : Form {
   } finally {graphics.Restore(state);}
  }
 
- static void DrawRibbons(Graphics graphics,double seconds) {
-  double rise=Ease((seconds-.25)/1.9), opening=Ease((seconds-2.05)/2.3);
-  int alpha=(int)(255*(1-Ease((seconds-4.25)/1.0)));
-  if(rise<=0 || alpha<=0)return;
-  var state=graphics.Save();
+ static Bitmap CreateBackgroundGlow(Image source,out byte[] alpha,out byte[] pixels) {
+  var glow=new Bitmap(GlowWidth,GlowHeight,PixelFormat.Format32bppArgb);
+  alpha=new byte[GlowWidth*GlowHeight];pixels=new byte[GlowWidth*GlowHeight*4];
+  if(source==null)return glow;
+  using(var graphics=Graphics.FromImage(glow)) {
+   graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
+   graphics.DrawImage(source,new Rectangle(0,0,GlowWidth,GlowHeight));
+  }
+  var bounds=new Rectangle(0,0,GlowWidth,GlowHeight);
+  var data=glow.LockBits(bounds,ImageLockMode.ReadWrite,PixelFormat.Format32bppArgb);
   try {
-   foreach(int side in new[]{-1,1})using(var ribbon=new GraphicsPath()) {
-    float spread=(float)opening;
-    float baseY=(float)(990-rise*355+opening*250);
-    // Move the curves themselves upwards, with rounded tips, rather than
-    // revealing them through a hard rectangular cut across the picture.
-    ribbon.AddBezier(new PointF(550+side*spread*210,baseY),
-     new PointF(550+side*(25+spread*180),baseY-(float)(rise*180)),
-     new PointF(550+side*(140+spread*250),baseY-(float)(rise*500)),
-     new PointF(550+side*(365+spread*400),baseY-(float)(rise*1000)));
-    using(var halo=new Pen(Color.FromArgb(alpha/14,255,197,68),64))
-    using(var glow=new Pen(Color.FromArgb(alpha/5,255,194,54),34))
-    using(var body=new Pen(Color.FromArgb(alpha,214,151,35),13))
-    using(var gold=new Pen(Color.FromArgb(alpha,255,219,114),7))
-    using(var light=new Pen(Color.FromArgb(alpha,255,245,200),2)) {
-     halo.StartCap=halo.EndCap=glow.StartCap=glow.EndCap=body.StartCap=body.EndCap=gold.StartCap=gold.EndCap=light.StartCap=light.EndCap=LineCap.Round;
-     graphics.DrawPath(halo,ribbon);graphics.DrawPath(glow,ribbon);
-     graphics.DrawPath(body,ribbon);graphics.DrawPath(gold,ribbon);graphics.DrawPath(light,ribbon);
-    }
+   Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+   var signal=new float[alpha.Length];var horizontal=new float[alpha.Length];
+   for(int i=0;i<signal.Length;i++) {
+    int offset=i*4;
+    // The actual ribbons are cyan highlights on the predominantly blue image.
+    // Extract their texture rather than drawing a new geometric V over it.
+    signal[i]=4*pixels[offset+1]-2*pixels[offset]-pixels[offset+2];
    }
-  } finally {graphics.Restore(state);}
+   // A small binomial blur removes JPEG grain without moving the original bands.
+   for(int y=0;y<GlowHeight;y++)for(int x=0;x<GlowWidth;x++) {
+    int row=y*GlowWidth;
+    horizontal[row+x]=(signal[row+Math.Max(0,x-2)]+4*signal[row+Math.Max(0,x-1)]+6*signal[row+x]+4*signal[row+Math.Min(GlowWidth-1,x+1)]+signal[row+Math.Min(GlowWidth-1,x+2)])/16;
+   }
+   for(int y=0;y<GlowHeight;y++)for(int x=0;x<GlowWidth;x++) {
+    int i=y*GlowWidth+x,offset=i*4;
+    double value=(horizontal[Math.Max(0,y-2)*GlowWidth+x]+4*horizontal[Math.Max(0,y-1)*GlowWidth+x]+6*horizontal[i]+4*horizontal[Math.Min(GlowHeight-1,y+1)*GlowWidth+x]+horizontal[Math.Min(GlowHeight-1,y+2)*GlowWidth+x])/16;
+    double strength=Math.Pow(Clamp((value+28)/34),.65);
+    if(strength<.035)strength=0;
+    alpha[i]=(byte)(240*strength);
+    pixels[offset]=(byte)(36+80*strength);
+    pixels[offset+1]=(byte)(185+50*strength);
+    pixels[offset+2]=255;pixels[offset+3]=alpha[i];
+   }
+   Marshal.Copy(pixels,0,data.Scan0,pixels.Length);
+  } finally {glow.UnlockBits(data);}
+  return glow;
+ }
+
+ void DrawBackgroundGlow(Graphics graphics,double seconds) {
+  double rise=Ease((seconds-.20)/2.50), fade=1-Ease((seconds-4.25)/1.0);
+  if(rise<=0 || fade<=0)return;
+  double front=820-980*rise;
+  // Feather the advancing light across the stationary, texture-matched bands.
+  // Only alpha changes; neither the background nor its V lines move or separate.
+  for(int y=0;y<GlowHeight;y++) {
+   double intensity=Ease((y-front)/105)*fade;
+   int row=y*GlowWidth;
+   for(int x=0;x<GlowWidth;x++)backgroundGoldPixels[(row+x)*4+3]=(byte)(backgroundGoldAlpha[row+x]*intensity);
+  }
+  var data=backgroundGold.LockBits(new Rectangle(0,0,GlowWidth,GlowHeight),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+  try {Marshal.Copy(backgroundGoldPixels,0,data.Scan0,backgroundGoldPixels.Length);}
+  finally {backgroundGold.UnlockBits(data);}
+  graphics.DrawImage(backgroundGold,new Rectangle(0,0,GlowWidth,GlowHeight));
  }
 
  static void LogoPose(double seconds,out float y,out float scale,out double yaw) {
@@ -165,7 +197,6 @@ sealed class StartupIntro : Form {
   if(Math.Abs(cosine)<.045)cosine=cosine<0?-.045:.045;
   float horizontal=half*(float)cosine;
   float tilt=(float)Math.Sin(yaw)*half*.10f;
-  using(var shadow=new SolidBrush(Color.FromArgb((int)(opacity*65),0,0,0)))graphics.FillEllipse(shadow,550-diameter*.40f,526,diameter*.8f,18);
   using(var halo=new GraphicsPath()) {
    halo.AddEllipse(550-half-45,y-half-45,diameter+90,diameter+90);
    using(var glow=new PathGradientBrush(halo)) {
@@ -223,14 +254,14 @@ public partial class XCIPTVPC {
    window.Show();window.Activate();
    using(var intro=new StartupIntro(window,window.logoImage,window.BackgroundImage)) {
     string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews");Directory.CreateDirectory(folder);
-    foreach(double time in new[]{1.25,2.7,3.6,4.8,5.6}) {
+    foreach(double time in new[]{.8,1.25,2.7,3.6,4.8,5.6}) {
      using(var bitmap=new Bitmap(1100,740)) {
       using(var graphics=Graphics.FromImage(bitmap))intro.DrawFrame(graphics,bitmap.Size,time);
       bitmap.Save(Path.Combine(folder,"intro-"+time.ToString("0.00",System.Globalization.CultureInfo.InvariantCulture)+".png"));
       if(time==1.25) {
        int gold=0;
        for(int y=80;y<720;y+=3)for(int x=50;x<1050;x+=3){Color p=bitmap.GetPixel(x,y);if(p.R>170 && p.G>100 && p.B<140)gold++;}
-       if(gold<30)throw new Exception("Curved golden ribbons did not render");
+       if(gold<30)throw new Exception("Golden illumination on the original background bands did not render");
       }
      }
     }

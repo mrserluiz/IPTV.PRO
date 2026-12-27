@@ -156,6 +156,10 @@ public partial class XCIPTVPC {
 
  void PlaceEpisodePrompt(FloatingPanel prompt,PromptMotion motion,Rectangle video,bool menuVisible,int height) {
   int width=Math.Max(250,Math.Min(320,(int)(video.Width*.23)));
+  // Reserve the full countdown text, including its final digit, at any DPI.
+  if(prompt==nextEpisodePrompt && episodeCountdown>=0)
+   width=Math.Max(width,TextRenderer.MeasureText(episodeNotice.Text,episodeNotice.Font).Width+cancelEpisodeButton.Width+16);
+  width=Math.Min(width,Math.Max(200,video.Width-32));
   int right=video.Right-18;
   int bottom=menuVisible ? overlay.Top-10 : video.Bottom-18;
   var target=new Rectangle(Math.Max(video.Left+8,right-width),Math.Max(video.Top+12,bottom-height),width,height);
@@ -456,6 +460,8 @@ public partial class XCIPTVPC {
     window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();WaitUi(240);
     if(window.overlay.Visible || !window.nextEpisodePrompt.Visible || !window.cancelEpisodeButton.Visible || window.episodeCountdown>5)
      throw new Exception("Five-second credits prompt depends on the player menu");
+    if(TextRenderer.MeasureText(window.episodeNotice.Text,window.episodeNotice.Font).Width>window.episodeNotice.ClientSize.Width)
+     throw new Exception("Countdown text or its final digit is clipped");
     window.SnapshotEpisodePrompts("episode-credits-alone");
     window.TogglePause();EpisodeWait(()=>window.engine.State==4,2000,"Episode pause failed");
     double remaining=window.episodeCountdown;WaitUi(1300);

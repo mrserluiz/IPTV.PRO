@@ -155,10 +155,11 @@ public partial class XCIPTVPC {
  }
 
  void PlaceEpisodePrompt(FloatingPanel prompt,PromptMotion motion,Rectangle video,bool menuVisible,int height) {
-  int width=Math.Max(220,Math.Min(320,(int)(video.Width*.23)));
+  int width=Math.Max(250,Math.Min(320,(int)(video.Width*.23)));
   int right=video.Right-18;
   int bottom=menuVisible ? overlay.Top-10 : video.Bottom-18;
   var target=new Rectangle(Math.Max(video.Left+8,right-width),Math.Max(video.Top+12,bottom-height),width,height);
+  bool raise=prompt.Visible && motion.Target!=target;
   if(!motion.Placed || !prompt.Visible || motion.Target.X!=target.X || motion.Target.Width!=width || motion.Target.Height!=height) {
    motion.Placed=true;motion.From=motion.Target=target;motion.Started=DateTime.UtcNow;
    prompt.Bounds=target;
@@ -171,6 +172,7 @@ public partial class XCIPTVPC {
    if(prompt.Bounds!=bounds)prompt.Bounds=bounds;
   }
   ShowPlayerOverlay(prompt);
+  if(raise)SetWindowPos(prompt.Handle,new IntPtr(TopMost?-1:-2),0,0,0,0,0x0213);
  }
 
  void RefreshEpisodePrompts(Rectangle video,bool menuVisible) {
@@ -420,6 +422,10 @@ public partial class XCIPTVPC {
     window.UpdateEpisodePlayback(3);window.Activate();window.RefreshOverlays();WaitUi(100);
     if(!window.skipIntroButton.Visible || window.nextEpisodePrompt.Visible || window.overlay.Contains(window.skipIntroButton))
      throw new Exception("Intro prompt is missing, inside the player menu or accompanied by a premature next button");
+    var normalVideo=window.videoSurface.RectangleToScreen(window.videoSurface.ClientRectangle);
+    var normalPoint=new Point(normalVideo.Left+normalVideo.Width/2,normalVideo.Top+normalVideo.Height/3);
+    Cursor.Position=normalPoint;window.lastPointer=normalPoint;window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();WaitUi(240);
+    if(window.overlay.Visible || !window.introPrompt.Visible)throw new Exception("Windowed player cannot show the intro prompt without its controls");
     window.ToggleFullscreen();
     var video=window.videoSurface.RectangleToScreen(window.videoSurface.ClientRectangle);
     var point=new Point(video.Left+video.Width/2,video.Top+video.Height/3);

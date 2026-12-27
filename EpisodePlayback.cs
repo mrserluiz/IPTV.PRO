@@ -326,7 +326,10 @@ public partial class XCIPTVPC {
     var start=window.StartMedia(first);
     EpisodeWait(()=>start.IsCompleted && window.engine.State==3 && window.engine.Time>=1200,10000,"Episode did not start");start.GetAwaiter().GetResult();
     window.UpdateEpisodePlayback(3);
-    if (!window.skipIntroButton.Visible || window.engine.Time>=5000) throw new Exception("Manual skip-intro prompt missing or skipped without user action");
+    window.Activate();window.lastActivity=DateTime.UtcNow;window.RefreshOverlays();WaitUi(100);
+    Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews"));
+    using(var bitmap=new Bitmap(window.overlay.Width,window.overlay.Height)){window.overlay.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews","episodes.png"));}
+    if (!window.skipIntroButton.Visible || window.engine.Time>=5000) throw new Exception("Manual skip-intro prompt missing: time="+window.engine.Time+" length="+window.engine.Length+" seekable="+window.engine.Seekable+" queue="+window.episodeQueue.Count+" start="+window.episodeMarkers.IntroStart+" end="+window.episodeMarkers.IntroEnd+" overlay="+window.overlay.Visible+" actions="+window.episodeOptionsButton.Parent.Visible+" foreground="+window.ApplicationForeground());
     window.skipIntroButton.PerformClick();
     EpisodeWait(()=>window.engine.Time>=4900,3000,"Skip intro did not seek");
     window.engine.Position=.1f;

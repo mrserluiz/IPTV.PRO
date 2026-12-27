@@ -22,7 +22,12 @@ public sealed class EpisodeMarkers {
 public partial class XCIPTVPC {
  List<Entry> episodeQueue = new List<Entry>();
  EpisodeMarkers episodeMarkers = new EpisodeMarkers();
- Button nextEpisodeButton, cancelEpisodeButton, episodeOptionsButton, skipIntroButton;
+ Button nextEpisodeButton, cancelEpisodeButton, skipIntroButton;
+ FloatingPanel introPrompt, nextEpisodePrompt;
+ Panel episodeNoticeRow;
+ bool showIntroPrompt, showNextEpisodePrompt;
+ sealed class PromptMotion {public bool Placed;public Rectangle From,Target;public DateTime Started;}
+ PromptMotion introPromptMotion=new PromptMotion(), nextPromptMotion=new PromptMotion();
  Label episodeNotice;
  bool autoEpisodes = true, autoCredits = true;
  bool episodePlaying, episodeAdvancing, episodeCancelled;
@@ -88,26 +93,91 @@ public partial class XCIPTVPC {
   return list.OrderBy(e=>e.SeasonNumber).ThenBy(e=>e.EpisodeNumber).GroupBy(e=>e.Id).Select(g=>g.First()).ToList();
  }
 
- void BuildEpisodeControls(Panel metadata) {
-  var actions = new FlowLayoutPanel { Dock=DockStyle.Right, Width=230, FlowDirection=FlowDirection.TopDown, WrapContents=false };
-  episodeNotice = new Label { Width=220, Height=28, ForeColor=Color.LightCyan, AutoEllipsis=true, TextAlign=ContentAlignment.MiddleLeft };
-  skipIntroButton = PlayerButton("Pular intro ▶",220);
-  skipIntroButton.Click += (s,e)=>SkipIntro();
-  nextEpisodeButton = PlayerButton("Próximo episódio ▶",220);
-  cancelEpisodeButton = PlayerButton("Cancelar próximo automático",220);
-  episodeOptionsButton = PlayerButton("Série / abertura e créditos…",220);
-  nextEpisodeButton.Height=cancelEpisodeButton.Height=episodeOptionsButton.Height=26;
-  nextEpisodeButton.Click += async(s,e)=>await AdvanceEpisode();
-  cancelEpisodeButton.Click += (s,e)=>{ episodeCancelled=true; episodeCountdown=-1; UpdateEpisodeControls(); };
-  episodeOptionsButton.Click += (s,e)=>ShowEpisodeOptions();
-  foreach(var button in new[]{skipIntroButton,nextEpisodeButton,cancelEpisodeButton,episodeOptionsButton}) {button.Height=25;button.Margin=Padding.Empty;}
-  episodeNotice.Height=24;episodeNotice.Margin=Padding.Empty;
-  actions.Controls.AddRange(new Control[]{episodeNotice,skipIntroButton,nextEpisodeButton,cancelEpisodeButton,episodeOptionsButton});
-  metadata.Controls.Add(actions);
-  actions.BringToFront();
-  playingMetadata.BringToFront();
-  LoadEpisodePreferences();
-  UpdateEpisodeControls();
+ void BuildEpisodeControls() {
+  introPrompt=new FloatingPanel {MediaCommand=ForwardPlayerMediaCommand,Padding=new Padding(2)};
+  nextEpisodePrompt=new FloatingPanel {MediaCommand=ForwardPlayerMediaCommand,Padding=new Padding(2)};
+  skipIntroButton=PlayerButton("Pular intro ▶",240);
+  skipIntroButton.Dock=DockStyle.Fill;
+  skipIntroButton.Click+=(s,e)=>SkipIntro();
+  introPrompt.Controls.Add(skipIntroButton);
+  nextEpisodeButton=PlayerButton("Próximo episódio ▶",240);
+  nextEpisodeButton.Dock=DockStyle.Bottom;
+  nextEpisodeButton.Height=34;
+  nextEpisodeButton.Click+=async(s,e)=>await AdvanceEpisode();
+  episodeNoticeRow=new Panel {Dock=DockStyle.Fill};
+  episodeNotice=new Label {Dock=DockStyle.Fill,ForeColor=Color.FromArgb(94,195,242),TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
+  cancelEpisodeButton=PlayerButton("×",28);
+  cancelEpisodeButton.Dock=DockStyle.Right;
+  cancelEpisodeButton.AccessibleName="Cancelar passagem automática neste episódio";
+  buttonHints.SetToolTip(cancelEpisodeButton,cancelEpisodeButton.AccessibleName);
+  cancelEpisodeButton.Click+=(s,e)=>{episodeCancelled=true;episodeCountdown=-1;UpdateEpisodeControls();};
+  episodeNoticeRow.Controls.Add(episodeNotice);episodeNoticeRow.Controls.Add(cancelEpisodeButton);episodeNotice.BringToFront();
+  nextEpisodePrompt.Controls.Add(episodeNoticeRow);nextEpisodePrompt.Controls.Add(nextEpisodeButton);episodeNoticeRow.BringToFront();
+  foreach(var button in new[]{skipIntroButton,nextEpisodeButton}) {
+   button.Font=new Font("Segoe UI",10.5f,FontStyle.Bold);
+   button.Margin=Padding.Empty;
+  }
+  foreach(var button in new[]{skipIntroButton,nextEpisodeButton,cancelEpisodeButton}) {
+   button.MouseDown+=(s,e)=>SuppressEpisodePointer();
+   button.Click+=(s,e)=>SuppressEpisodePointer();
+  }
+  episodeNotice.Font=new Font("Segoe UI",9,FontStyle.Bold);
+  LoadEpisodePreferences();UpdateEpisodeControls();
+ }
+
+ void SuppressEpisodePointer() {
+  // A disappearing prompt exposes VLC beneath the mouse on the same release.
+  // Do not interpret that release as an extra click on the video.
+  videoInputReadyAt=DateTime.UtcNow.AddMilliseconds(350);videoMouseDown=false;
+ }
+
+ bool PointerOverEpisodePrompt(Point point) {
+  foreach(var prompt in new[]{introPrompt,nextEpisodePrompt}) {
+   if(prompt==null || !prompt.Visible || !prompt.Bounds.Contains(point))continue;
+   IntPtr hit=NativePointer.WindowAt(point);
+   if(hit==prompt.Handle || NativePointer.Child(prompt.Handle,hit))return true;
+  }
+  return false;
+ }
+
+ void HideEpisodePrompt(FloatingPanel prompt,PromptMotion motion) {
+  motion.Placed=false;
+  if(prompt==null || !prompt.Visible)return;
+  if(remoteRegion!=null && prompt.Contains(remoteRegion))SelectRemoteControl(null);
+  bool restoreFocus=prompt.ContainsFocus && ApplicationForeground();
+  prompt.Hide();
+  if(restoreFocus && Visible && Enabled && !closingCinema)Activate();
+ }
+
+ void HideEpisodePrompts() {
+  HideEpisodePrompt(introPrompt,introPromptMotion);
+  HideEpisodePrompt(nextEpisodePrompt,nextPromptMotion);
+ }
+
+ void PlaceEpisodePrompt(FloatingPanel prompt,PromptMotion motion,Rectangle video,bool menuVisible,int height) {
+  int width=Math.Max(220,Math.Min(320,(int)(video.Width*.23)));
+  int right=video.Right-18;
+  int bottom=menuVisible ? overlay.Top-10 : video.Bottom-18;
+  var target=new Rectangle(Math.Max(video.Left+8,right-width),Math.Max(video.Top+12,bottom-height),width,height);
+  if(!motion.Placed || !prompt.Visible || motion.Target.X!=target.X || motion.Target.Width!=width || motion.Target.Height!=height) {
+   motion.Placed=true;motion.From=motion.Target=target;motion.Started=DateTime.UtcNow;
+   prompt.Bounds=target;
+  } else {
+   if(motion.Target!=target){motion.From=prompt.Bounds;motion.Target=target;motion.Started=DateTime.UtcNow;}
+   double progress=Math.Max(0,Math.Min(1,(DateTime.UtcNow-motion.Started).TotalMilliseconds/180));
+   double smooth=progress*progress*(3-2*progress);
+   int y=motion.From.Y+(int)Math.Round((target.Y-motion.From.Y)*smooth);
+   var bounds=new Rectangle(target.X,y,width,height);
+   if(prompt.Bounds!=bounds)prompt.Bounds=bounds;
+  }
+  ShowPlayerOverlay(prompt);
+ }
+
+ void RefreshEpisodePrompts(Rectangle video,bool menuVisible) {
+  if(showIntroPrompt)PlaceEpisodePrompt(introPrompt,introPromptMotion,video,menuVisible,38);
+  else HideEpisodePrompt(introPrompt,introPromptMotion);
+  if(showNextEpisodePrompt)PlaceEpisodePrompt(nextEpisodePrompt,nextPromptMotion,video,menuVisible,episodeCountdown>=0?64:38);
+  else HideEpisodePrompt(nextEpisodePrompt,nextPromptMotion);
  }
 
  void SkipIntro() {
@@ -115,8 +185,8 @@ public partial class XCIPTVPC {
   long time=engine.Time;
   if (time<episodeMarkers.IntroStart || time>=episodeMarkers.IntroEnd) return;
   engine.Position=(float)episodeMarkers.IntroEnd/engine.Length;
-  lastActivity=DateTime.UtcNow;
-  skipIntroButton.Visible=false;
+  showIntroPrompt=false;skipIntroButton.Visible=false;
+  HideEpisodePrompt(introPrompt,introPromptMotion);
  }
 
  Entry NextEpisode() {
@@ -168,7 +238,7 @@ public partial class XCIPTVPC {
   if (episodeQueue.Count==0 || episodeAdvancing || closingCinema || !playbackScreen.Visible || engine==null) return;
   if (state==3) episodePlaying=true;
   if (state==7 || state==5) { episodeCountdown=-1; UpdateEpisodeControls(); return; }
-  if (recordDialog || recorder!=null || seeking || !Enabled || busy || (state!=3 && state!=6)) return;
+  if (recordDialog || recorder!=null || seeking || !Enabled || busy || (state!=3 && state!=6)) {UpdateEpisodeControls();return;}
   long length=engine.Length, time=engine.Time;
   if (state==3 && chapterAttempts<8 && now>=nextChapterCheck && length>0) {
    nextChapterCheck=now.AddSeconds(2); chapterAttempts++;
@@ -179,8 +249,6 @@ public partial class XCIPTVPC {
   if (!trigger) { episodeCountdown=-1; UpdateEpisodeControls(); return; }
   if (episodeCountdown<0) episodeCountdown=5;
   else episodeCountdown-=elapsed;
-  // Keep the cancellable countdown visible even without mouse movement.
-  lastActivity=now;
   UpdateEpisodeControls();
   if (episodeCountdown<=0) await AdvanceEpisode();
  }
@@ -201,18 +269,22 @@ public partial class XCIPTVPC {
  }
 
  void UpdateEpisodeControls() {
-  if (episodeOptionsButton==null) return;
-  bool series=episodeQueue.Count>0;
-  episodeOptionsButton.Parent.Visible=series;
-  episodeOptionsButton.Visible=episodeNotice.Visible=series;
-  bool showIntro=series && engine!=null && engine.State==3 && engine.Seekable && recorder==null && episodeMarkers.HasIntro(engine.Length) && engine.Time>=episodeMarkers.IntroStart && engine.Time<episodeMarkers.IntroEnd;
-  skipIntroButton.Visible=showIntro;
-  if (showIntro) lastActivity=DateTime.UtcNow;
-  nextEpisodeButton.Visible=series && NextEpisode()!=null;
-  nextEpisodeButton.Enabled=!episodeAdvancing && recorder==null;
-  cancelEpisodeButton.Visible=series && episodeCountdown>=0;
-  episodeNotice.Text=episodeCountdown>=0 ? "Próximo em "+Math.Max(0,(int)Math.Ceiling(episodeCountdown))+" s" :
-   episodeCancelled ? "Automático cancelado neste episódio" : NextEpisode()==null ? "Último episódio disponível" : "Sequência de episódios";
+  if(introPrompt==null)return;
+  bool active=episodeQueue.Count>0 && episodePlaying && !episodeAdvancing && engine!=null && playbackScreen!=null && playbackScreen.Visible && recorder==null;
+  int state=engine==null?0:engine.State;
+  bool available=active && (state==3 || state==4 || state==6);
+  long time=engine==null?0:engine.Time,length=engine==null?0:engine.Length;
+  bool credits=state==6 || (episodeMarkers.HasCredits(length) && time>=episodeMarkers.CreditsStart);
+  showIntroPrompt=available && !credits && engine.Seekable && episodeMarkers.HasIntro(length) && time>=episodeMarkers.IntroStart && time<episodeMarkers.IntroEnd;
+  showNextEpisodePrompt=available && credits && NextEpisode()!=null;
+  skipIntroButton.Visible=showIntroPrompt;
+  nextEpisodeButton.Visible=showNextEpisodePrompt;
+  nextEpisodeButton.Enabled=!episodeAdvancing;
+  bool countdown=showNextEpisodePrompt && episodeCountdown>=0;
+  episodeNoticeRow.Visible=cancelEpisodeButton.Visible=countdown;
+  episodeNotice.Text=countdown ? "REPRODUÇÃO AUTOMÁTICA EM "+Math.Max(1,(int)Math.Ceiling(episodeCountdown)) : "";
+  if(!showIntroPrompt)HideEpisodePrompt(introPrompt,introPromptMotion);
+  if(!showNextEpisodePrompt)HideEpisodePrompt(nextEpisodePrompt,nextPromptMotion);
  }
 
  string SeriesPlaybackKey() {
@@ -307,67 +379,105 @@ public partial class XCIPTVPC {
   if (!condition()) throw new Exception(failure);
  }
 
+ void SnapshotEpisodePrompts(string name) {
+  Rectangle video=videoSurface.RectangleToScreen(videoSurface.ClientRectangle);
+  string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews");Directory.CreateDirectory(folder);
+  using(var bitmap=new Bitmap(video.Width,video.Height))using(var graphics=Graphics.FromImage(bitmap)) {
+   graphics.Clear(Color.FromArgb(19,30,40));
+   foreach(var panel in new[]{overlay,playerBack,introPrompt,nextEpisodePrompt}) {
+    if(!panel.Visible)continue;
+    using(var layer=new Bitmap(panel.Width,panel.Height)) {
+     panel.DrawToBitmap(layer,new Rectangle(Point.Empty,layer.Size));
+     graphics.DrawImageUnscaled(layer,panel.Left-video.Left,panel.Top-video.Top);
+    }
+   }
+   bitmap.Save(Path.Combine(folder,name+".png"));
+  }
+ }
+
+ static void EpisodeVideoClick() {
+  NativePointer.TestButton(true);WaitUi(90);NativePointer.TestButton(false);WaitUi(240);
+ }
+
  public static void EpisodePlaybackTest(string executable) {
   EpisodeDataTest();
   string folder=Path.Combine(Path.GetTempPath(),"XCIPTV-episode-test-"+Guid.NewGuid().ToString("N"));
   Directory.CreateDirectory(folder);
   string path=Path.Combine(folder,"synthetic.avi");
   try {
-   EmbeddedVlc.WriteVideo(path,150);
+   EmbeddedVlc.WriteVideo(path,400);
    using(var window=new XCIPTVPC()) {
     window.dataDir=folder;window.savedIntros.Clear();window.savedCredits.Clear();
     window.autoEpisodes=window.autoCredits=true;
     window.Show();window.Activate();window.kind="series";window.episodes=true;window.vlc=executable;
     var series=new Entry {Id="local-series",Name="Série local"};
-    var first=new Entry {Id="1",Name="T1 E1",Url=new Uri(path).AbsoluteUri,FavoriteTarget=series,Markers=new EpisodeMarkers {IntroStart=1000,IntroEnd=5000,CreditsStart=10000}};
+    var first=new Entry {Id="1",Name="T1 E1",Url=new Uri(path).AbsoluteUri,FavoriteTarget=series,Markers=new EpisodeMarkers {IntroStart=2000,IntroEnd=15000,CreditsStart=30000}};
     var second=new Entry {Id="2",Name="T1 E2",Url=first.Url,FavoriteTarget=series};
     var third=new Entry {Id="3",Name="T2 E1",Url=first.Url,FavoriteTarget=series};
-    window.entries=new List<Entry>{first,second,third};
-    window.engine=new EmbeddedVlc(executable,true);
+    window.entries=new List<Entry>{first,second,third};window.engine=new EmbeddedVlc(executable,true);
     var start=window.StartMedia(first);
-    EpisodeWait(()=>start.IsCompleted && window.engine.State==3 && window.engine.Length>0 && window.engine.Time>=1200,10000,"Episode did not start");start.GetAwaiter().GetResult();
-    window.UpdateEpisodePlayback(3);
-    window.Activate();window.lastActivity=DateTime.UtcNow;window.RefreshOverlays();WaitUi(100);
-    Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews"));
-    using(var bitmap=new Bitmap(window.overlay.Width,window.overlay.Height)){window.overlay.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews","episodes.png"));}
-    if (!window.skipIntroButton.Visible || window.engine.Time>=5000) throw new Exception("Manual skip-intro prompt missing: time="+window.engine.Time+" length="+window.engine.Length+" seekable="+window.engine.Seekable+" queue="+window.episodeQueue.Count+" start="+window.episodeMarkers.IntroStart+" end="+window.episodeMarkers.IntroEnd+" overlay="+window.overlay.Visible+" actions="+window.episodeOptionsButton.Parent.Visible+" foreground="+window.ApplicationForeground());
-    window.skipIntroButton.PerformClick();
-    EpisodeWait(()=>window.engine.Time>=4900,3000,"Skip intro did not seek");
+    EpisodeWait(()=>start.IsCompleted && window.engine.State==3 && window.engine.Length>0 && window.engine.Time>=2400,10000,"Episode did not start");start.GetAwaiter().GetResult();
+    window.UpdateEpisodePlayback(3);window.Activate();window.RefreshOverlays();WaitUi(100);
+    if(!window.skipIntroButton.Visible || window.nextEpisodePrompt.Visible || window.overlay.Contains(window.skipIntroButton))
+     throw new Exception("Intro prompt is missing, inside the player menu or accompanied by a premature next button");
     window.ToggleFullscreen();
-    var surface=window.videoSurface.RectangleToScreen(window.videoSurface.ClientRectangle);
-    Cursor.Position=new Point(surface.Left+surface.Width/2,surface.Top+surface.Height/3);
-    window.lastPointer=Cursor.Position;window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();
-    if (window.overlay.Visible) throw new Exception("Episode controls did not hide before intro rewind test");
+    var video=window.videoSurface.RectangleToScreen(window.videoSurface.ClientRectangle);
+    var point=new Point(video.Left+video.Width/2,video.Top+video.Height/3);
+    Cursor.Position=point;window.lastPointer=point;window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();WaitUi(240);
+    if(window.overlay.Visible || !window.introPrompt.Visible || window.introPrompt.Bottom<video.Bottom-30)
+     throw new Exception("Independent intro prompt did not remain at the bottom with the menu hidden");
+    if(window.introPrompt.Owner!=window || !window.introPrompt.TopMost)throw new Exception("Fullscreen intro prompt is not owned or above the video");
+    window.SnapshotEpisodePrompts("episode-intro-alone");
+    Cursor.Position=window.skipIntroButton.PointToScreen(new Point(window.skipIntroButton.Width/2,window.skipIntroButton.Height/2));WaitUi(120);
+    if(window.overlay.Visible || !window.PointerOverEpisodePrompt(Cursor.Position))throw new Exception("Hovering intro prompt opened player controls");
+    EpisodeVideoClick();
+    EpisodeWait(()=>window.engine.Time>=14900,3000,"Native intro prompt click did not seek");
+    if(window.engine.State!=3 || window.overlay.Visible)throw new Exception("Intro prompt click paused video or opened the player menu");
     window.engine.Position=.1f;
-    EpisodeWait(()=>window.engine.Time>=1200 && window.engine.Time<4000 && window.overlay.Visible && window.skipIntroButton.Visible,3000,"Rewinding intro did not restore hidden skip controls");
-    window.skipIntroButton.PerformClick();
-    window.engine.Position=.72f;
-    EpisodeWait(()=>window.episodeCountdown>=0,4000,"Credits countdown missing");
-    if (!window.cancelEpisodeButton.Visible || window.episodeCountdown>5) throw new Exception("Five second countdown controls missing");
-    window.TogglePause();
-    EpisodeWait(()=>window.engine.State==4,2000,"Episode pause failed");
+    EpisodeWait(()=>window.engine.Time>=3900 && window.engine.Time<12000 && window.introPrompt.Visible,3000,"Intro rewind did not restore the independent prompt");
+    Cursor.Position=point;window.lastPointer=point;window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();WaitUi(220);
+    int low=window.introPrompt.Top;
+    EpisodeVideoClick();
+    EpisodeWait(()=>window.overlay.Visible && window.introPrompt.Bottom<=window.overlay.Top-8,1500,"Showing the player menu did not raise the intro prompt above it");
+    if(window.introPrompt.Top>=low || window.engine.State!=3)throw new Exception("Revealing controls paused the video or did not move the prompt");
+    window.SnapshotEpisodePrompts("episode-intro-with-menu");
+    if(!window.RemoteButtons(window.introPrompt).Contains(window.skipIntroButton))throw new Exception("Floating intro is absent from remote navigation");
+    window.SelectRemoteControl(window.skipIntroButton);window.SendRemoteTestCommand(14);
+    EpisodeWait(()=>window.engine.Time>=14900 && !window.introPrompt.Visible,3000,"Remote intro confirmation did not skip");
+    if(window.nextEpisodePrompt.Visible)throw new Exception("Next episode appeared before final credits");
+    window.engine.Position=.8f;
+    EpisodeWait(()=>window.episodeCountdown>=0 && window.nextEpisodePrompt.Visible,4000,"Credits countdown prompt missing");
+    window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();WaitUi(240);
+    if(window.overlay.Visible || !window.nextEpisodePrompt.Visible || !window.cancelEpisodeButton.Visible || window.episodeCountdown>5)
+     throw new Exception("Five-second credits prompt depends on the player menu");
+    window.SnapshotEpisodePrompts("episode-credits-alone");
+    window.TogglePause();EpisodeWait(()=>window.engine.State==4,2000,"Episode pause failed");
     double remaining=window.episodeCountdown;WaitUi(1300);
-    if (window.currentMedia!=first || window.episodeCountdown<remaining-.5) throw new Exception("Episode countdown advanced while paused");
+    if(window.currentMedia!=first || window.episodeCountdown<remaining-.5)throw new Exception("Countdown advanced while paused");
+    window.lastActivity=DateTime.UtcNow;window.RefreshOverlays();WaitUi(250);
+    if(window.nextEpisodePrompt.Bottom>window.overlay.Top-8)throw new Exception("Credits prompt overlaps the player menu");
+    window.SnapshotEpisodePrompts("episode-credits-with-menu");
     window.cancelEpisodeButton.PerformClick();window.TogglePause();WaitUi(5500);
-    if (window.currentMedia!=first) throw new Exception("Cancelled next episode still advanced");
-    var advance=window.AdvanceEpisode();
-    EpisodeWait(()=>advance.IsCompleted && window.currentMedia==second && window.engine.State==3,6000,"Manual next episode failed");advance.GetAwaiter().GetResult();
+    if(window.currentMedia!=first || window.episodeNoticeRow.Visible)throw new Exception("Cancelled countdown still advanced or stayed visible");
+    window.SelectRemoteControl(window.nextEpisodeButton);window.SendRemoteTestCommand(14);
+    EpisodeWait(()=>window.currentMedia==second && window.engine.State==3 && window.engine.Time>100,6000,"Remote next-episode confirmation failed");
+    if(window.introPrompt.Visible || window.nextEpisodePrompt.Visible)throw new Exception("An unmarked episode has premature prompts");
     window.autoEpisodes=false;window.engine.Position=.95f;
     EpisodeWait(()=>window.engine.State==6,4000,"Synthetic episode did not end");WaitUi(5500);
-    if (window.currentMedia!=second || window.episodeCountdown>=0) throw new Exception("Disabled autoplay was ignored");
+    if(window.currentMedia!=second || window.episodeCountdown>=0)throw new Exception("Disabled autoplay was ignored");
     window.autoEpisodes=true;
-    EpisodeWait(()=>window.currentMedia==third && window.engine.State==3,8000,"Automatic episode transition at natural end failed");
-    if (window.NextEpisode()!=null || window.nextEpisodeButton.Visible) throw new Exception("Last episode points outside queue");
-    window.engine.Position=.95f;
-    EpisodeWait(()=>window.engine.State==6,4000,"Last episode did not end");WaitUi(1000);
-    if (window.currentMedia!=third || window.episodeCountdown>=0) throw new Exception("Last episode looped");
+    EpisodeWait(()=>window.currentMedia==third && window.engine.State==3,8000,"Natural-end episode transition failed");
+    if(window.NextEpisode()!=null || window.nextEpisodeButton.Visible)throw new Exception("Last episode points outside queue");
+    window.engine.Position=.95f;EpisodeWait(()=>window.engine.State==6,4000,"Last episode did not end");WaitUi(1000);
+    if(window.currentMedia!=third || window.episodeCountdown>=0)throw new Exception("Last episode looped");
     window.savedIntros[window.SeriesPlaybackKey()]=new Dictionary<string,object>{{"intro_start",1},{"intro_end",5}};
     window.autoEpisodes=false;window.SaveEpisodePreferences();window.autoEpisodes=true;window.savedIntros.Clear();window.LoadEpisodePreferences();
-    if (window.autoEpisodes || window.savedIntros.Count!=1) throw new Exception("Episode preferences did not persist");
+    if(window.autoEpisodes || window.savedIntros.Count!=1)throw new Exception("Episode preferences did not persist");
     window.ReturnFromPlayer();
-    if (window.episodeQueue.Count!=0 || window.episodeCountdown>=0 || window.WindowState==FormWindowState.Minimized) throw new Exception("Episode cancellation on return failed");
+    if(window.episodeQueue.Count!=0 || window.episodeCountdown>=0 || window.introPrompt.Visible || window.nextEpisodePrompt.Visible || window.WindowState==FormWindowState.Minimized)
+     throw new Exception("Player return did not clear independent prompts");
     window.Close();
    }
-  } finally {try{Directory.Delete(folder,true);}catch{}}
+  } finally {NativePointer.TestButton(false);try{Directory.Delete(folder,true);}catch{}}
  }
 }

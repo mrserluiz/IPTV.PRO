@@ -128,7 +128,7 @@ public partial class XCIPTVPC {
   }
   if (recorder != null) recorder.Pause(paused);
  }
- void CheckPointer(){var pointer=Cursor.Position;if(pointer!=lastPointer){lastPointer=pointer;SetPlayerCursorHidden(false);lastActivity=DateTime.UtcNow;chromeHidden=false;}if((playbackScreen!=null&&playbackScreen.Visible)&&ApplicationForeground()){short state=NativePointer.ButtonState();if(DateTime.UtcNow>=videoInputReadyAt)ProcessVideoPointer(pointer,(state&0x8000)!=0,(state&1)!=0,VideoHit(pointer));else videoMouseDown=false;}else videoMouseDown=false;if(hoverList!=null&&hoverList.Visible){var elapsed=DateTime.UtcNow-hoverSince;if(!hintShown&&elapsed.TotalSeconds>=2){hintShown=true;hintUntil=DateTime.UtcNow.AddSeconds(30);}if(hintShown&&DateTime.UtcNow<hintUntil){if((lastHintUpdate==DateTime.MinValue||pointer!=hintPointer)&&(DateTime.UtcNow-lastHintUpdate).TotalMilliseconds>=120){var local=hoverList.PointToClient(pointer);scrollHint.Show("use a rolagem do mouse para descer e subir na listagem",hoverList,Math.Max(0,local.X+16),Math.Max(0,local.Y+22),Math.Max(1,(int)(hintUntil-DateTime.UtcNow).TotalMilliseconds));lastHintUpdate=DateTime.UtcNow;hintPointer=pointer;}}else if(hintShown)scrollHint.Hide(hoverList);}}
+ void CheckPointer(){var pointer=Cursor.Position;if(pointer!=lastPointer){lastPointer=pointer;SetPlayerCursorHidden(false);if(!PointerOverEpisodePrompt(pointer)){lastActivity=DateTime.UtcNow;chromeHidden=false;}}if((playbackScreen!=null&&playbackScreen.Visible)&&ApplicationForeground()){short state=NativePointer.ButtonState();if(DateTime.UtcNow>=videoInputReadyAt)ProcessVideoPointer(pointer,(state&0x8000)!=0,(state&1)!=0,VideoHit(pointer));else videoMouseDown=false;}else videoMouseDown=false;if(hoverList!=null&&hoverList.Visible){var elapsed=DateTime.UtcNow-hoverSince;if(!hintShown&&elapsed.TotalSeconds>=2){hintShown=true;hintUntil=DateTime.UtcNow.AddSeconds(30);}if(hintShown&&DateTime.UtcNow<hintUntil){if((lastHintUpdate==DateTime.MinValue||pointer!=hintPointer)&&(DateTime.UtcNow-lastHintUpdate).TotalMilliseconds>=120){var local=hoverList.PointToClient(pointer);scrollHint.Show("use a rolagem do mouse para descer e subir na listagem",hoverList,Math.Max(0,local.X+16),Math.Max(0,local.Y+22),Math.Max(1,(int)(hintUntil-DateTime.UtcNow).TotalMilliseconds));lastHintUpdate=DateTime.UtcNow;hintPointer=pointer;}}else if(hintShown)scrollHint.Hide(hoverList);}}
  void BuildPlayer(TableLayoutPanel root){
   videoSplit=new SplitContainer(){Dock=DockStyle.Fill,Size=new Size(960,420),SplitterDistance=280,Panel1MinSize=160,Panel2MinSize=320,BackColor=Color.FromArgb(8,38,79)};videoSplit.Panel1.Controls.Add(items);root.Controls.Add(videoSplit);
   playerPane=new Panel(){Dock=DockStyle.Fill,BackColor=Color.Black};videoSplit.Panel2.Controls.Add(playerPane);videoSurface=new Panel(){Dock=DockStyle.Fill,BackColor=Color.Black};videoSurface.HandleCreated+=(s,e)=>{if(engine!=null)engine.SetWindow(videoSurface.Handle);};playerPane.Controls.Add(videoSurface);
@@ -137,7 +137,7 @@ public partial class XCIPTVPC {
   playbackTime=new Label(){Font=new Font("Segoe UI",11),Text="00:00:00",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.LightCyan};progress.Controls.Add(playbackTime);
   seek=new TimelineBar(){Dock=DockStyle.Fill,Minimum=0,Maximum=1000,TickStyle=TickStyle.None,Enabled=false,Margin=Padding.Empty};seek.MouseDown+=(s,e)=>seeking=true;seek.MouseUp+=(s,e)=>{if(engine!=null&&engine.Seekable&&recorder==null)engine.Position=seek.Value/1000f;seeking=false;};progress.Controls.Add(seek);
   endTime=new Label(){Font=new Font("Segoe UI",11),Text="Ao vivo",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleRight,ForeColor=Color.LightCyan};progress.Controls.Add(endTime);
-  var metadata=new Panel(){Dock=DockStyle.Fill};playingCover=new PictureBox(){Dock=DockStyle.Left,Width=72,SizeMode=PictureBoxSizeMode.Zoom,Image=logoImage};metadata.Controls.Add(playingCover);playingMetadata=new Label(){Dock=DockStyle.Fill,Padding=new Padding(14,5,3,3),Font=new Font("Segoe UI",13),ForeColor=Color.White};metadata.Controls.Add(playingMetadata);playingMetadata.BringToFront();layout.Controls.Add(metadata);BuildEpisodeControls(metadata);
+  var metadata=new Panel(){Dock=DockStyle.Fill};playingCover=new PictureBox(){Dock=DockStyle.Left,Width=72,SizeMode=PictureBoxSizeMode.Zoom,Image=logoImage};metadata.Controls.Add(playingCover);playingMetadata=new Label(){Dock=DockStyle.Fill,Padding=new Padding(14,5,3,3),Font=new Font("Segoe UI",13),ForeColor=Color.White};metadata.Controls.Add(playingMetadata);playingMetadata.BringToFront();layout.Controls.Add(metadata);BuildEpisodeControls();
   var controls=new FlowLayoutPanel(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,AutoScroll=false};layout.Controls.Add(controls);
   recordButton=MakeGlyph("record","Gravar trecho / terminar gravação",()=>ToggleRecording());muteButton=MakeGlyph("music","Silenciar / ativar áudio",()=>{muted=!muted;if(engine!=null)engine.Mute(muted);muteButton.Marked=muted;muteButton.Invalidate();});settingsButton=MakeGlyph("settings","Configurações do player",()=>ShowPlayerSettings());subtitleButton=MakeGlyph("cc","Legendas disponíveis",()=>ShowSubtitles());aspectButton=MakeGlyph("aspect","Proporção / zoom",()=>CycleAspect());jumpForward=MakeGlyph("fwd","Avançar 1 minuto",()=>Jump(60000));pauseButton=MakeGlyph("pause","Reproduzir / pausar",()=>{TogglePause();});jumpBack=MakeGlyph("rew","Voltar 1 minuto",()=>Jump(-60000));
   fullscreenButton=MakeGlyph("fullscreen","Tela cheia / modo janela (F11)",ToggleFullscreen);
@@ -151,8 +151,9 @@ public partial class XCIPTVPC {
   bool usingControls = overlay.Visible && overlay.Bounds.Contains(Cursor.Position)
    || playerBack.Visible && playerBack.Bounds.Contains(Cursor.Position);
   chromeHidden=Immersive&&!recordDialog&&!usingControls&&!seeking&&(DateTime.UtcNow-lastActivity).TotalSeconds>3;var rect=videoSurface.RectangleToScreen(videoSurface.ClientRectangle);if(rect.Width<100||rect.Height<100)return;
-  if(chromeHidden){HidePlayerPanels();SetPlayerCursorHidden(VideoHit(Cursor.Position));return;}SetPlayerCursorHidden(false);int height=Math.Min(310,Math.Max(270,rect.Height/4));overlay.Bounds=new Rectangle(rect.X+12,rect.Bottom-height-12,Math.Max(300,rect.Width-24),height);int buttonWidth=Math.Max(36,Math.Min(104,(rect.Width-290)/10));foreach(var button in new GlyphButton[]{fullscreenButton,monitorButton,recordButton,muteButton,settingsButton,subtitleButton,aspectButton,jumpForward,(GlyphButton)pauseButton,jumpBack})button.Width=buttonWidth;playerBack.Location=new Point(rect.X+14,rect.Y+14);ShowPlayerOverlay(overlay);
+  if(chromeHidden){HidePlayerPanels();RefreshEpisodePrompts(rect,false);SetPlayerCursorHidden(VideoHit(Cursor.Position));return;}SetPlayerCursorHidden(false);int height=Math.Min(270,Math.Max(220,rect.Height/4));overlay.Bounds=new Rectangle(rect.X+12,rect.Bottom-height-12,Math.Max(300,rect.Width-24),height);int buttonWidth=Math.Max(36,Math.Min(104,(rect.Width-290)/10));foreach(var button in new GlyphButton[]{fullscreenButton,monitorButton,recordButton,muteButton,settingsButton,subtitleButton,aspectButton,jumpForward,(GlyphButton)pauseButton,jumpBack})button.Width=buttonWidth;playerBack.Location=new Point(rect.X+14,rect.Y+14);ShowPlayerOverlay(overlay);
   ShowPlayerOverlay(playerBack);
+  RefreshEpisodePrompts(rect,true);
  }
  void ShowPlayerOverlay(FloatingPanel panel) {
   if (panel.Owner != this) panel.Owner = this;
@@ -176,6 +177,7 @@ public partial class XCIPTVPC {
  void HideOverlays() {
   SetPlayerCursorHidden(false);
   HidePlayerPanels();
+  HideEpisodePrompts();
  }
  void UpdatePlayback(){if(engine==null)return;int state=engine.State;var pause=pauseButton as GlyphButton;pause.Glyph=state==4||state==6||state==5?"play":"pause";pause.Invalidate();bool canSeek=engine.Seekable&&recorder==null;jumpBack.Enabled=jumpForward.Enabled=seek.Enabled=canSeek;if(!seeking)seek.Value=Math.Max(0,Math.Min(1000,(int)(engine.Position*1000)));playbackTime.Text=Clock(engine.Time);endTime.Text=engine.Length>0?Clock(engine.Length):"AO VIVO";recordButton.Marked=recorder!=null;recordButton.Invalidate();if(recorder!=null&&recorder.State==7&&!recordDialog){MessageBox.Show(this,"O provedor ou o formato não permitiu gravar o trecho. A reprodução continua disponível.","Gravação");DiscardRecording();}if(state==7)status.Text="Falha ao reproduzir esta mídia no VLC.";UpdateEpisodePlayback(state);}
  async Task StartMedia(Entry entry){
@@ -188,11 +190,11 @@ public partial class XCIPTVPC {
  void CycleAspect(){if(engine==null)return;aspectMode=(aspectMode+1)%5;string[] aspects={"","16:9","4:3","",""};float[] zoom={0,0,0,1.25f,1.5f};engine.Aspect(aspects[aspectMode],zoom[aspectMode]);buttonHints.Show(new[]{"Proporção original","16:9","4:3","Zoom 125%","Zoom 150%"}[aspectMode],aspectButton,0,-25,2000);}
  void ShowSubtitles(){if(engine==null)return;var menu=new ContextMenuStrip();menu.Items.Add("Desativar legendas",null,(s,e)=>engine.Subtitle(-1));foreach(var track in engine.Subtitles()){int id=track.Key;if(id<0)continue;menu.Items.Add(track.Value,null,(s,e)=>engine.Subtitle(id));}if(menu.Items.Count==1)menu.Items.Add("Sem legendas nesta mídia").Enabled=false;menu.Items.Add("Abrir arquivo de legenda…",null,(s,e)=>{using(var dialog=new OpenFileDialog(){Filter="Legendas|*.srt;*.ass;*.ssa;*.vtt;*.sub|Todos os arquivos|*.*"})if(dialog.ShowDialog(this)==DialogResult.OK)engine.AddSubtitle(new Uri(dialog.FileName).AbsoluteUri);});menu.Closed+=(s,e)=>{lastActivity=DateTime.UtcNow;};menu.Show(subtitleButton,new Point(0,0));}
  async void ShowPlayerSettings() {
-  bool checkUpdate = false;
+  bool checkUpdate = false, configureEpisode = false;
   recordDialog = true;
   try {
    using (var dialog = new Form {
-    Text = "Configurações gerais", ClientSize = new Size(450, 410),
+    Text = "Configurações gerais", ClientSize = new Size(450, 450),
     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
     MaximizeBox = false, MinimizeBox = false, BackColor = Color.FromArgb(9,27,44), ForeColor = Color.White
    }) {
@@ -222,18 +224,22 @@ public partial class XCIPTVPC {
     autoplay.CheckedChanged += (s,e) => { autoEpisodes=autoplay.Checked; episodeCountdown=-1; SaveEpisodePreferences(); UpdateEpisodeControls(); };
     var credits = new CheckBox { Text = "Antecipar próximo nos créditos marcados", AutoSize = true, Location = new Point(20,267), Checked = autoCredits };
     credits.CheckedChanged += (s,e) => { autoCredits=credits.Checked; episodeCountdown=-1; SaveEpisodePreferences(); UpdateEpisodeControls(); };
+    var episodeSettings=PlayerButton("Abertura e créditos desta série…",365);
+    episodeSettings.Location=new Point(20,310);episodeSettings.Enabled=episodeQueue.Count>0 && playbackScreen.Visible && engine!=null;
+    episodeSettings.Click+=(s,e)=>{configureEpisode=true;dialog.Close();};
     var note = new Label {
      Text = "Atalhos: espaço pausa/continua; ← / → salta 1 minuto; F11 tela cheia.\nA gravação usa uma segunda conexão com o provedor.",
-     Location = new Point(20,315), Size = new Size(400,65)
+     Location = new Point(20,365), Size = new Size(400,65)
     };
-    dialog.Controls.AddRange(new Control[] { label, slider, aspect, full, update, borderless, autoplay, credits, note });
+    dialog.Controls.AddRange(new Control[] { label, slider, aspect, full, update, borderless, autoplay, credits, episodeSettings, note });
     dialog.ShowDialog(this);
    }
   } finally {
    recordDialog = false;
    lastActivity = DateTime.UtcNow;
   }
-  if (checkUpdate) await CheckForProgramUpdate(true);
+  if (configureEpisode) ShowEpisodeOptions();
+  else if (checkUpdate) await CheckForProgramUpdate(true);
  }
 
  void ReturnFromPlayer(){if(recorder!=null&&!FinishRecording())return;StopPlayback();if(playerReturnPage==detailsScreen&&detailEntry!=null){RenderDetails(detailEntry);ChangePage(detailsScreen,()=>AttachHome(detailsScreen));}else ShowBrowser();if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;Activate();Focus();}
@@ -472,7 +478,7 @@ public partial class XCIPTVPC {
   Control page = playing ? (Control)overlay : catalogOpen ? catalog :
    homeScreen.Visible ? (Control)homeScreen : detailsScreen.Visible ? detailsScreen : loginScreen;
   var candidates = RemoteButtons(page).Cast<Control>().ToList();
-  if (playing) candidates.AddRange(RemoteButtons(playerBack));
+  if (playing) {candidates.AddRange(RemoteButtons(playerBack));candidates.AddRange(RemoteButtons(introPrompt));candidates.AddRange(RemoteButtons(nextEpisodePrompt));}
   if (catalogOpen) {
    if (categorySide.Visible && categorySide.Enabled && categorySide.Items.Count > 0) candidates.Add(categorySide);
    if (items.Items.Count > 0) candidates.Add(items);
@@ -603,7 +609,7 @@ public partial class XCIPTVPC {
  bool FinishRecording(){if(recorder==null)return true;if(recordDialog)return false;recordDialog=true;try{recorder.Stop();recorder.Dispose();recorder=null;if(engine!=null)engine.Pause(true);if(!File.Exists(recordPath)||new FileInfo(recordPath).Length<188){MessageBox.Show(this,"Nenhum trecho válido foi recebido. O provedor pode limitar conexões ou o formato pode não permitir gravação.","Gravação");DiscardRecording();return true;}if(MessageBox.Show(this,"Deseja salvar o trecho gravado?","Salvar gravação",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes){using(var dialog=new SaveFileDialog(){Title="Salvar trecho gravado",InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),Filter="Vídeo MPEG-TS (*.ts)|*.ts",DefaultExt="ts",AddExtension=true,FileName=SafeFileName(currentMedia==null?"Trecho":currentMedia.Name)+" - "+DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss")+".ts"}){if(dialog.ShowDialog(this)==DialogResult.OK){File.Copy(recordPath,dialog.FileName,true);MessageBox.Show(this,"Trecho salvo.","Gravação");}}}DiscardRecording();return true;}catch{MessageBox.Show(this,"Não foi possível salvar. O trecho temporário será mantido em:\n"+recordPath,"Gravação");return false;}finally{recordDialog=false;lastActivity=DateTime.UtcNow;}}
  static string SafeFileName(string name){foreach(char c in Path.GetInvalidFileNameChars())name=name.Replace(c,'_');return name.Length>100?name.Substring(0,100):name;}
  void DiscardRecording(){if(recorder!=null){recorder.Dispose();recorder=null;}try{if(recordPath!=null&&File.Exists(recordPath))File.Delete(recordPath);}catch{}recordPath=null;}
- void CloseCinema(){if(playerRemoteHook!=IntPtr.Zero){UnhookWindowsHookEx(playerRemoteHook);playerRemoteHook=IntPtr.Zero;}SetPlayerCursorHidden(false);if(recorder!=null)FinishRecording();if(wheelRouter!=null)wheelRouter.Dispose();closingCinema=true;if(cinemaTimer!=null)cinemaTimer.Dispose();if(overlay!=null)overlay.Dispose();if(playerBack!=null)playerBack.Dispose();scrollHint.Dispose();buttonHints.Dispose();}
+ void CloseCinema(){if(playerRemoteHook!=IntPtr.Zero){UnhookWindowsHookEx(playerRemoteHook);playerRemoteHook=IntPtr.Zero;}SetPlayerCursorHidden(false);if(recorder!=null)FinishRecording();if(wheelRouter!=null)wheelRouter.Dispose();closingCinema=true;if(cinemaTimer!=null)cinemaTimer.Dispose();if(overlay!=null)overlay.Dispose();if(playerBack!=null)playerBack.Dispose();if(introPrompt!=null)introPrompt.Dispose();if(nextEpisodePrompt!=null)nextEpisodePrompt.Dispose();scrollHint.Dispose();buttonHints.Dispose();}
  [System.Runtime.InteropServices.DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
  void DisableWindowAnimations(){try{int disabled=1;DwmSetWindowAttribute(Handle,3,ref disabled,4);}catch{}}
  int sceneUpdateDepth;

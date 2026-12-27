@@ -125,19 +125,21 @@ sealed class StartupIntro : Form {
   if(rise<=0 || alpha<=0)return;
   var state=graphics.Save();
   try {
-   graphics.SetClip(new RectangleF(-100,(float)(790-rise*980),1300,1200));
    foreach(int side in new[]{-1,1})using(var ribbon=new GraphicsPath()) {
     float spread=(float)opening;
-    ribbon.AddBezier(new PointF(550+side*spread*210,880),
-     new PointF(550+side*(25+spread*180),650),
-     new PointF(550+side*(140+spread*250),380),
-     new PointF(550+side*(365+spread*400),-120));
+    float baseY=(float)(990-rise*355+opening*250);
+    // Move the curves themselves upwards, with rounded tips, rather than
+    // revealing them through a hard rectangular cut across the picture.
+    ribbon.AddBezier(new PointF(550+side*spread*210,baseY),
+     new PointF(550+side*(25+spread*180),baseY-(float)(rise*180)),
+     new PointF(550+side*(140+spread*250),baseY-(float)(rise*500)),
+     new PointF(550+side*(365+spread*400),baseY-(float)(rise*1000)));
     using(var halo=new Pen(Color.FromArgb(alpha/14,255,197,68),64))
     using(var glow=new Pen(Color.FromArgb(alpha/5,255,194,54),34))
     using(var body=new Pen(Color.FromArgb(alpha,214,151,35),13))
     using(var gold=new Pen(Color.FromArgb(alpha,255,219,114),7))
     using(var light=new Pen(Color.FromArgb(alpha,255,245,200),2)) {
-     halo.StartCap=halo.EndCap=glow.StartCap=glow.EndCap=LineCap.Round;
+     halo.StartCap=halo.EndCap=glow.StartCap=glow.EndCap=body.StartCap=body.EndCap=gold.StartCap=gold.EndCap=light.StartCap=light.EndCap=LineCap.Round;
      graphics.DrawPath(halo,ribbon);graphics.DrawPath(glow,ribbon);
      graphics.DrawPath(body,ribbon);graphics.DrawPath(gold,ribbon);graphics.DrawPath(light,ribbon);
     }
@@ -164,8 +166,14 @@ sealed class StartupIntro : Form {
   float horizontal=half*(float)cosine;
   float tilt=(float)Math.Sin(yaw)*half*.10f;
   using(var shadow=new SolidBrush(Color.FromArgb((int)(opacity*65),0,0,0)))graphics.FillEllipse(shadow,550-diameter*.40f,526,diameter*.8f,18);
-  for(int i=4;i>=1;i--)using(var glow=new SolidBrush(Color.FromArgb((int)(opacity*5),140,211,255)))
-   graphics.FillEllipse(glow,550-half-i*10,y-half-i*10,diameter+i*20,diameter+i*20);
+  using(var halo=new GraphicsPath()) {
+   halo.AddEllipse(550-half-45,y-half-45,diameter+90,diameter+90);
+   using(var glow=new PathGradientBrush(halo)) {
+    glow.CenterColor=Color.FromArgb((int)(opacity*65),140,211,255);
+    glow.SurroundColors=new[]{Color.FromArgb(0,140,211,255)};
+    graphics.FillPath(glow,halo);
+   }
+  }
   using(var attributes=new ImageAttributes()) {
    var matrix=new ColorMatrix();matrix.Matrix33=opacity;attributes.SetColorMatrix(matrix);
    graphics.DrawImage(logo,new[]{new PointF(550-horizontal,y-half+tilt),new PointF(550+horizontal,y-half-tilt),new PointF(550-horizontal,y+half+tilt)},new RectangleF(0,0,logo.Width,logo.Height),GraphicsUnit.Pixel,attributes);

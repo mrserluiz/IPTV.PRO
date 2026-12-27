@@ -136,11 +136,21 @@ sealed class StartupIntro : Form {
   try {
    Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
    var signal=new float[alpha.Length];var horizontal=new float[alpha.Length];
-   for(int i=0;i<signal.Length;i++) {
-    int offset=i*4;
-    // The actual ribbons are cyan highlights on the predominantly blue image.
-    // Extract their texture rather than drawing a new geometric V over it.
-    signal[i]=4*pixels[offset+1]-2*pixels[offset]-pixels[offset+2];
+   var histogram=new int[256];
+   for(int y=0;y<GlowHeight;y++) {
+    Array.Clear(histogram,0,histogram.Length);
+    int row=y*GlowWidth;
+    for(int x=0;x<GlowWidth;x++)histogram[pixels[(row+x)*4]]++;
+    int median=0,total=0;
+    for(;median<255;median++){total+=histogram[median];if(total>=GlowWidth/2)break;}
+    for(int x=0;x<GlowWidth;x++) {
+     int offset=(row+x)*4;
+     // Follow both the cyan filaments and the broad blue glow of the original
+     // bands. A row median separates that glow from the flat blue background.
+     float cyan=4*pixels[offset+1]-2*pixels[offset]-pixels[offset+2]+28;
+     float blue=(pixels[offset]-median-5)*1.15f;
+     signal[row+x]=Math.Max(cyan,blue);
+    }
    }
    // A small binomial blur removes JPEG grain without moving the original bands.
    for(int y=0;y<GlowHeight;y++)for(int x=0;x<GlowWidth;x++) {
@@ -150,7 +160,7 @@ sealed class StartupIntro : Form {
    for(int y=0;y<GlowHeight;y++)for(int x=0;x<GlowWidth;x++) {
     int i=y*GlowWidth+x,offset=i*4;
     double value=(horizontal[Math.Max(0,y-2)*GlowWidth+x]+4*horizontal[Math.Max(0,y-1)*GlowWidth+x]+6*horizontal[i]+4*horizontal[Math.Min(GlowHeight-1,y+1)*GlowWidth+x]+horizontal[Math.Min(GlowHeight-1,y+2)*GlowWidth+x])/16;
-    double strength=Math.Pow(Clamp((value+28)/34),.65);
+    double strength=Math.Pow(Clamp(value/34),.65);
     if(strength<.035)strength=0;
     alpha[i]=(byte)(240*strength);
     pixels[offset]=(byte)(36+80*strength);

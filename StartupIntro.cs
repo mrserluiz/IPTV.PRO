@@ -162,7 +162,11 @@ sealed class StartupIntro : Form {
     double value=(horizontal[Math.Max(0,y-2)*GlowWidth+x]+4*horizontal[Math.Max(0,y-1)*GlowWidth+x]+6*horizontal[i]+4*horizontal[Math.Min(GlowHeight-1,y+1)*GlowWidth+x]+horizontal[Math.Min(GlowHeight-1,y+2)*GlowWidth+x])/16;
     double strength=Math.Pow(Clamp(value/34),.65);
     if(strength<.035)strength=0;
-    alpha[i]=(byte)(240*strength);
+    // Keep the quiet central field blue. Its broad vertical gradient is not a
+    // ribbon; feather its boundary towards the original two V-shaped fans.
+    double centralGap=GlowWidth*.26*(1-y/(double)GlowHeight);
+    double fan=Ease((Math.Abs(x-GlowWidth*.5)-centralGap)/35);
+    alpha[i]=(byte)(240*strength*fan);
     pixels[offset]=(byte)(36+80*strength);
     pixels[offset+1]=(byte)(185+50*strength);
     pixels[offset+2]=255;pixels[offset+3]=alpha[i];

@@ -26,7 +26,7 @@ jobs:
           if (!(Test-Path $compiler)) { throw 'C# compiler not found' }
           $version = "0.2.${{ github.run_number }}.0"
           Set-Content -Encoding utf8 BuildVersion.cs "[assembly:System.Reflection.AssemblyVersion(`"$version`")]"
-          & $compiler /nologo /codepage:65001 /target:winexe /win32icon:assets/app.ico /resource:assets/logo.png,Logo /resource:assets/background.jpg,Background /resource:assets/app.ico,AppIcon /platform:anycpu /out:dist/XCIPTV-PC.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Core.dll /reference:System.Security.dll XCIPTV-PC.cs EmbeddedVlc.cs NavigationUi.cs Cinema.cs EpisodePlayback.cs Updater.cs BuildVersion.cs
+          & $compiler /nologo /codepage:65001 /target:winexe /win32icon:assets/app.ico /resource:assets/logo.png,Logo /resource:assets/background.jpg,Background /resource:assets/app.ico,AppIcon /resource:assets/startup.wav,StartupSound /platform:anycpu /out:dist/XCIPTV-PC.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Core.dll /reference:System.Security.dll XCIPTV-PC.cs EmbeddedVlc.cs NavigationUi.cs Cinema.cs EpisodePlayback.cs StartupIntro.cs Updater.cs BuildVersion.cs
           if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed' }
           Copy-Item LEIA-ME.md,ANALISE_TECNICA.md dist
       - name: Install VLC for local media verification
@@ -54,6 +54,9 @@ jobs:
           $episodes = Start-Process (Resolve-Path dist/XCIPTV-PC.exe) -ArgumentList '--episode-test' -PassThru
           if (!$episodes.WaitForExit(90000)) { $episodes.Kill(); Get-Content dist/test-*.txt -ErrorAction SilentlyContinue; throw 'Episode playback tests timed out' }
           if ($episodes.ExitCode -ne 0) { Get-Content dist/test-*.txt -ErrorAction SilentlyContinue; throw 'Episode sequence, intro skip and credits tests failed' }
+          $startup = Start-Process (Resolve-Path dist/XCIPTV-PC.exe) -ArgumentList '--startup-test' -PassThru
+          if (!$startup.WaitForExit(25000)) { $startup.Kill(); Get-Content dist/test-*.txt -ErrorAction SilentlyContinue; throw 'Startup animation test timed out' }
+          if ($startup.ExitCode -ne 0) { Get-Content dist/test-*.txt -ErrorAction SilentlyContinue; throw 'Startup animation and white veil test failed' }
           $hash = Get-FileHash dist/XCIPTV-PC.exe -Algorithm SHA256
           $hash | Format-List | Out-File dist/SHA256.txt
           Set-Content -Encoding ascii dist/update.sha256 $hash.Hash
@@ -105,7 +108,7 @@ jobs:
         run: |
           $tag = "v0.2.${{ github.run_number }}"
           Compress-Archive -Path dist/* -DestinationPath XCIPTV-PC-Windows.zip
-          gh release create $tag dist/XCIPTV-PC.exe XCIPTV-PC-Windows.zip dist/SHA256.txt dist/update.sha256 --target '${{ github.sha }}' --title "XCIPTV-PC Windows $tag" --prerelease --notes 'Novo: sequência automática de episódios com contagem cancelável de 5 segundos, botão Pular intro que reaparece ao voltar à abertura e configurações gerais persistentes. Abertura/créditos usam marcações do catálogo, capítulos nomeados do vídeo ou ajuste manual; sem marcações, o próximo inicia após o fim real do episódio. Sinopse com capas e fundo, ícones circulares responsivos, listas sem barras e dica de rolagem. Player flutuante com volume, mudo, legendas, proporção/zoom, saltos de 1 minuto e controles ocultos por inatividade. Gravação de trechos em MPEG-TS com confirmação para salvar em Vídeos; depende de formato e limite de conexões do provedor. Requer VLC 3 instalado. Testes locais de interface, reprodução e gravação no Windows.'
+          gh release create $tag dist/XCIPTV-PC.exe XCIPTV-PC-Windows.zip dist/SHA256.txt dist/update.sha256 --target '${{ github.sha }}' --title "XCIPTV-PC Windows $tag" --prerelease --notes 'Nova abertura original: faixas douradas curvas em V seguindo o fundo, logo circular em rotação com saltos e aproximação, partículas prateadas e efeito sonoro crescente incorporado. Véu branco revela o aplicativo já carregado; Esc, espaço ou Enter pulam a abertura. Novo: sequência automática de episódios com contagem cancelável de 5 segundos, botão Pular intro que reaparece ao voltar à abertura e configurações gerais persistentes. Abertura/créditos usam marcações do catálogo, capítulos nomeados do vídeo ou ajuste manual; sem marcações, o próximo inicia após o fim real do episódio. Sinopse com capas e fundo, ícones circulares responsivos, listas sem barras e dica de rolagem. Player flutuante com volume, mudo, legendas, proporção/zoom, saltos de 1 minuto e controles ocultos por inatividade. Gravação de trechos em MPEG-TS com confirmação para salvar em Vídeos; depende de formato e limite de conexões do provedor. Requer VLC 3 instalado. Testes locais de interface, reprodução e gravação no Windows.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed; executable remains in workflow artifacts' }
 
 

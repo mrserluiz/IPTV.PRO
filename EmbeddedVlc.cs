@@ -69,6 +69,30 @@ public sealed class EmbeddedVlc : IDisposable {
  }
  public void SetWindow(IntPtr hwnd){if(player!=IntPtr.Zero){libvlc_media_player_set_hwnd(player,hwnd);libvlc_video_set_mouse_input(player,0);libvlc_video_set_key_input(player,0);}}
  public void Play(string url){if(player==IntPtr.Zero)throw new ObjectDisposedException("EmbeddedVlc");var ptr=Utf8(url);IntPtr media;try{media=libvlc_media_new_location(instance,ptr);}finally{Marshal.FreeHGlobal(ptr);}if(media==IntPtr.Zero)throw new InvalidOperationException("O VLC não conseguiu abrir a mídia.");try{libvlc_media_player_set_media(player,media);}finally{libvlc_media_release(media);}if(libvlc_media_player_play(player)!=0)throw new InvalidOperationException("Não foi possível iniciar a reprodução interna.");}
+ // VLC 3 chapter offsets and durations are milliseconds (VLC 4 differs).
+ [StructLayout(LayoutKind.Sequential)]struct NativeChapter {public long Start,Duration;public IntPtr Name;}
+ public sealed class Chapter {public long Start,Duration;public string Name;}
+ [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern int libvlc_media_player_get_full_chapter_descriptions(IntPtr p,int title,out IntPtr chapters);
+ [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern void libvlc_chapter_descriptions_release(IntPtr chapters,uint count);
+ public System.Collections.Generic.List<Chapter> Chapters() {
+  var result=new System.Collections.Generic.List<Chapter>();
+  IntPtr chapters;
+  int count=libvlc_media_player_get_full_chapter_descriptions(player,-1,out chapters);
+  try {
+   for(int i=0;i<count && i<2048;i++) {
+    var ptr=Marshal.ReadIntPtr(chapters,i*IntPtr.Size);
+    if(ptr==IntPtr.Zero)continue;
+    var chapter=(NativeChapter)Marshal.PtrToStructure(ptr,typeof(NativeChapter));
+    string name="";
+    if(chapter.Name!=IntPtr.Zero) {
+     int length=0;while(length<4096 && Marshal.ReadByte(chapter.Name,length)!=0)length++;
+     var bytes=new byte[length];Marshal.Copy(chapter.Name,bytes,0,length);name=Encoding.UTF8.GetString(bytes);
+    }
+    result.Add(new Chapter {Start=chapter.Start,Duration=chapter.Duration,Name=name});
+   }
+  } finally {if(count>0 && chapters!=IntPtr.Zero)libvlc_chapter_descriptions_release(chapters,(uint)count);}
+  return result;
+ }
  public int State {get{return player==IntPtr.Zero?0:libvlc_media_player_get_state(player);}}
  public bool Seekable {get{return player!=IntPtr.Zero&&libvlc_media_player_is_seekable(player)!=0;}}
  public long Time {get{return player==IntPtr.Zero?0:libvlc_media_player_get_time(player);}}
@@ -101,5 +125,6 @@ public sealed class EmbeddedVlc : IDisposable {
   }}finally{if(File.Exists(path))File.Delete(path);}
  }
 }
+
 
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -17,6 +17,7 @@ using System.Runtime.InteropServices;
 
 public class Entry {
  public string Name, Id, Extension, Url, Category, Icon; public MediaDetails Details;public Entry FavoriteTarget;
+ public EpisodeMarkers Markers; public int SeasonNumber, EpisodeNumber;
  public override string ToString(){return Name;}
 }
 public partial class XCIPTVPC : Form {
@@ -213,7 +214,7 @@ public partial class XCIPTVPC : Form {
    if (await ImportM3u()) ShowBrowser();
   };
   footer.Controls.Add(m3u);
-  var config=PlayerButton("⚙️",52);DescribeIcon(config,"Configurar VLC");config.Click+=(sender,eventArgs)=>SelectVlc();footer.Controls.Add(config);
+  var config=PlayerButton("⚙️",52);DescribeIcon(config,"Configurar VLC");config.Click+=(sender,eventArgs)=>SelectVlc();footer.Controls.Add(config);var settings=PlayerButton("Configurações",125);settings.Click+=(sender,eventArgs)=>ShowPlayerSettings();footer.Controls.Add(settings);
   foreach(string name in new[]{"Multitelas","Catch-up","Gravações"}){var future=PlayerButton(name+" • em breve",145);future.Enabled=false;footer.Controls.Add(future);}homeScreen.Controls.Add(footer);
   homeScreen.Resize+=(sender,eventArgs)=>LayoutHome();
   homeButton=new HomeButton(){Location=new Point(20,14)};homeButton.Click+=(sender,eventArgs)=>ShowHome();Controls.Add(homeButton);
@@ -291,6 +292,7 @@ public partial class XCIPTVPC : Form {
   string state=Get(info,"status","Active");if(!state.Equals("Active",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("A autenticação respondeu, mas a conta não está ativa. Verifique a situação com o provedor.");return info;
  }
  static void SelfTest(){
+  EpisodeDataTest();
   byte[] protectedBytes=ProtectSecret("synthetic-test-password");if(Encoding.UTF8.GetString(protectedBytes).Contains("synthetic-test-password")||UnprotectSecret(protectedBytes)!="synthetic-test-password")throw new Exception("Windows credential protection failed");
 
   string preferences=PreferencesJson("https://example.invalid","test-user",@"C:\VideoLAN\VLC\vlc.exe");var saved=Dict(new JavaScriptSerializer().DeserializeObject(preferences));if(saved.Count!=4||Get(saved,"username")!="test-user"||saved.ContainsKey("password"))throw new Exception("Preferences roundtrip failed");
@@ -337,7 +339,7 @@ public partial class XCIPTVPC : Form {
  void ToggleFavorite(){var e=items.SelectedItem as Entry;if(e!=null)ToggleFavorite(e,kind);}
  void ToggleFavorite(Entry e,string section){string key=FavoriteKey(e,section);bool added=favorites.Add(key);if(!added)favorites.Remove(key);try{File.WriteAllLines(Path.Combine(dataDir,"favorites.txt"),favorites);}catch{if(added)favorites.Remove(key);else favorites.Add(key);MessageBox.Show(this,"Não foi possível salvar os favoritos neste computador.","Favoritos");return;}status.Text=added?"Adicionado aos favoritos de "+(section=="vod"?"filmes":section=="series"?"séries":"TV ao vivo")+".":"Removido dos favoritos.";if(mode.SelectedIndex==3)Filter();SyncSidebar();items.Invalidate();}
  async void Play(){if(busy)return;var e=items.SelectedItem as Entry;if(e==null)return;if(guideMode){await Guide();return;}if(kind=="vod"||kind=="series"){await ShowDetails(e);return;}await StartMedia(e);}
- async Task LoadEpisodes(Entry series){Busy(true,"Carregando episódios…");try{object raw=series.Details==null?null:series.Details.Episodes;if(raw==null){var result=Dict(await Fetch(Api("get_series_info&series_id="+Esc(series.Id))));result.TryGetValue("episodes",out raw);}if(raw==null)throw new Exception("O servidor não retornou episódios.");var list=new List<Entry>();foreach(var season in Dict(raw)){foreach(var value in Rows(season.Value)){var d=Dict(value);list.Add(new Entry(){Name="T"+season.Key+" · "+Get(d,"episode_num")+" · "+Get(d,"title"),Id=Get(d,"id"),Extension=Get(d,"container_extension","mp4"),Icon=series.Icon,Details=series.Details,FavoriteTarget=series});}}entries=list;episodes=true;categorySide.Enabled=false;search.Clear();Filter();Busy(false,list.Count+" episódios de "+series.Name);}catch(Exception ex){Busy(false,"Falha ao carregar episódios.");ShowError(ex);}}
+ async Task LoadEpisodes(Entry series){Busy(true,"Carregando episódios…");try{object raw=series.Details==null?null:series.Details.Episodes;if(raw==null){var result=Dict(await Fetch(Api("get_series_info&series_id="+Esc(series.Id))));result.TryGetValue("episodes",out raw);}if(raw==null)throw new Exception("O servidor não retornou episódios.");var list=ParseEpisodes(raw,series);entries=list;episodes=true;categorySide.Enabled=false;search.Clear();Filter();Busy(false,list.Count+" episódios de "+series.Name);}catch(Exception ex){Busy(false,"Falha ao carregar episódios.");ShowError(ex);}}
  static string Decode(string s){try{return Encoding.UTF8.GetString(Convert.FromBase64String(s));}catch{return s;}}
  async Task Guide(){var e=items.SelectedItem as Entry;if(e==null||e.Url!=null||host==null||kind!="live"||busy)return;Busy(true,"Carregando programação…");try{var result=Dict(await Fetch(Api("get_short_epg&stream_id="+Esc(e.Id)+"&limit=12")));object raw;var lines=new List<string>();if(result.TryGetValue("epg_listings",out raw))foreach(var row in Rows(raw)){var d=Dict(row);lines.Add(Get(d,"start")+" — "+Decode(Get(d,"title"))+Environment.NewLine+Decode(Get(d,"description")));}MessageBox.Show(lines.Count==0?"Sem programação disponível.":string.Join(Environment.NewLine+Environment.NewLine,lines),e.Name);Busy(false,"Programação consultada.");}catch(Exception ex){Busy(false,"Falha ao consultar programação.");ShowError(ex);}}
  async Task<bool> ImportM3u(){
@@ -350,8 +352,9 @@ public partial class XCIPTVPC : Form {
    }catch(Exception ex){Busy(false,"Falha ao importar lista.");ShowError(ex);return false;}
   }
  }
- [STAThread]public static void Main(string[] args){if(args.Length>0&&args[0]=="--apply-update"){AppUpdater.Apply(args);return;}if(args.Contains("--input-test")){Application.EnableVisualStyles();Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);try{InputPlaybackTest(FindVlc(null));}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-input-error.txt"),ex.ToString());Environment.Exit(1);}return;}if(args.Contains("--player-test")){string executable=FindVlc(null);if(executable==null)throw new Exception("VLC installation missing for media test");EmbeddedVlc.LocalPlaybackTest(executable);return;}if(args.Contains("--self-test")){SelfTest();return;}ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;Application.EnableVisualStyles();if(args.Contains("--smoke-test")){Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);AppDomain.CurrentDomain.UnhandledException+=(s,e)=>File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-error.txt"),e.ExceptionObject.ToString());}var window=new XCIPTVPC();if(args.Contains("--smoke-test"))window.Shown+=(sender,eventArgs)=>window.BeginInvoke(new Action(()=>{try{window.CheckLayout();window.Close();}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-error.txt"),ex.ToString());Environment.Exit(1);}}));Application.Run(window);}
+ [STAThread]public static void Main(string[] args){if(args.Length>0&&args[0]=="--apply-update"){AppUpdater.Apply(args);return;}if(args.Contains("--episode-test")){Application.EnableVisualStyles();Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);try{EpisodePlaybackTest(FindVlc(null));}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-episode-error.txt"),ex.ToString());Environment.Exit(1);}return;}if(args.Contains("--input-test")){Application.EnableVisualStyles();Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);try{InputPlaybackTest(FindVlc(null));}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-input-error.txt"),ex.ToString());Environment.Exit(1);}return;}if(args.Contains("--player-test")){string executable=FindVlc(null);if(executable==null)throw new Exception("VLC installation missing for media test");EmbeddedVlc.LocalPlaybackTest(executable);return;}if(args.Contains("--self-test")){SelfTest();return;}ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;Application.EnableVisualStyles();if(args.Contains("--smoke-test")){Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);AppDomain.CurrentDomain.UnhandledException+=(s,e)=>File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-error.txt"),e.ExceptionObject.ToString());}var window=new XCIPTVPC();if(args.Contains("--smoke-test"))window.Shown+=(sender,eventArgs)=>window.BeginInvoke(new Action(()=>{try{window.CheckLayout();window.Close();}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-error.txt"),ex.ToString());Environment.Exit(1);}}));Application.Run(window);}
 }
+
 
 
 

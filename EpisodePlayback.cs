@@ -324,7 +324,7 @@ public partial class XCIPTVPC {
     window.entries=new List<Entry>{first,second,third};
     window.engine=new EmbeddedVlc(executable,true);
     var start=window.StartMedia(first);
-    EpisodeWait(()=>start.IsCompleted && window.engine.State==3 && window.engine.Time>=1200,10000,"Episode did not start");start.GetAwaiter().GetResult();
+    EpisodeWait(()=>start.IsCompleted && window.engine.State==3 && window.engine.Length>0 && window.engine.Time>=1200,10000,"Episode did not start");start.GetAwaiter().GetResult();
     window.UpdateEpisodePlayback(3);
     window.Activate();window.lastActivity=DateTime.UtcNow;window.RefreshOverlays();WaitUi(100);
     Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-previews"));

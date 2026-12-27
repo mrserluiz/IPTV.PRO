@@ -106,10 +106,10 @@ public sealed class EmbeddedVlc : IDisposable {
  static long List(BinaryWriter w,string type){Four(w,"LIST");long size=w.BaseStream.Position;w.Write(0);Four(w,type);return size;}
  static void Finish(BinaryWriter w,long size){long end=w.BaseStream.Position;w.BaseStream.Position=size;w.Write((int)(end-size-4));w.BaseStream.Position=end;}
  internal static void WriteVideo(string path,int frames=40){using(var w=new BinaryWriter(File.Create(path))){const int width=160,height=90,frameSize=width*height*3;
-  Four(w,"RIFF");long riff=w.BaseStream.Position;w.Write(0);Four(w,"AVI ");long hdrl=List(w,"hdrl");Four(w,"avih");w.Write(56);foreach(int value in new[]{100000,frameSize*10,0,0,frames,0,1,frameSize,width,height,0,0,0,0})w.Write(value);
+  Four(w,"RIFF");long riff=w.BaseStream.Position;w.Write(0);Four(w,"AVI ");long hdrl=List(w,"hdrl");Four(w,"avih");w.Write(56);foreach(int value in new[]{100000,frameSize*10,0,16,frames,0,1,frameSize,width,height,0,0,0,0})w.Write(value);
   long strl=List(w,"strl");Four(w,"strh");w.Write(56);Four(w,"vids");Four(w,"DIB ");w.Write(0);w.Write((short)0);w.Write((short)0);foreach(int value in new[]{0,1,10,0,frames,frameSize,-1,0})w.Write(value);w.Write((short)0);w.Write((short)0);w.Write((short)width);w.Write((short)height);
   Four(w,"strf");w.Write(40);w.Write(40);w.Write(width);w.Write(height);w.Write((short)1);w.Write((short)24);foreach(int value in new[]{0,frameSize,0,0,0,0})w.Write(value);Finish(w,strl);Finish(w,hdrl);
-  long movi=List(w,"movi");for(int f=0;f<frames;f++){Four(w,"00db");w.Write(frameSize);for(int y=0;y<height;y++)for(int x=0;x<width;x++){w.Write((byte)(x+f*4));w.Write((byte)(y*2));w.Write((byte)(f*5));}}Finish(w,movi);Finish(w,riff);
+  long movi=List(w,"movi");var offsets=new System.Collections.Generic.List<int>();for(int f=0;f<frames;f++){offsets.Add((int)(w.BaseStream.Position-movi-4));Four(w,"00db");w.Write(frameSize);for(int y=0;y<height;y++)for(int x=0;x<width;x++){w.Write((byte)(x+f*4));w.Write((byte)(y*2));w.Write((byte)(f*5));}}Finish(w,movi);Four(w,"idx1");w.Write(frames*16);foreach(int offset in offsets){Four(w,"00db");w.Write(16);w.Write(offset);w.Write(frameSize);}Finish(w,riff);
  }}
  public static void LocalPlaybackTest(string executable){
   string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".avi");

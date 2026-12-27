@@ -205,8 +205,9 @@ public partial class XCIPTVPC {
   bool series=episodeQueue.Count>0;
   episodeOptionsButton.Parent.Visible=series;
   episodeOptionsButton.Visible=episodeNotice.Visible=series;
-  skipIntroButton.Visible=series && engine!=null && engine.State==3 && engine.Seekable && recorder==null && episodeMarkers.HasIntro(engine.Length) && engine.Time>=episodeMarkers.IntroStart && engine.Time<episodeMarkers.IntroEnd;
-  if (skipIntroButton.Visible) lastActivity=DateTime.UtcNow;
+  bool showIntro=series && engine!=null && engine.State==3 && engine.Seekable && recorder==null && episodeMarkers.HasIntro(engine.Length) && engine.Time>=episodeMarkers.IntroStart && engine.Time<episodeMarkers.IntroEnd;
+  skipIntroButton.Visible=showIntro;
+  if (showIntro) lastActivity=DateTime.UtcNow;
   nextEpisodeButton.Visible=series && NextEpisode()!=null;
   nextEpisodeButton.Enabled=!episodeAdvancing && recorder==null;
   cancelEpisodeButton.Visible=series && episodeCountdown>=0;
@@ -332,10 +333,13 @@ public partial class XCIPTVPC {
     if (!window.skipIntroButton.Visible || window.engine.Time>=5000) throw new Exception("Manual skip-intro prompt missing: time="+window.engine.Time+" length="+window.engine.Length+" seekable="+window.engine.Seekable+" queue="+window.episodeQueue.Count+" start="+window.episodeMarkers.IntroStart+" end="+window.episodeMarkers.IntroEnd+" overlay="+window.overlay.Visible+" actions="+window.episodeOptionsButton.Parent.Visible+" foreground="+window.ApplicationForeground());
     window.skipIntroButton.PerformClick();
     EpisodeWait(()=>window.engine.Time>=4900,3000,"Skip intro did not seek");
+    window.ToggleFullscreen();
+    var surface=window.videoSurface.RectangleToScreen(window.videoSurface.ClientRectangle);
+    Cursor.Position=new Point(surface.Left+surface.Width/2,surface.Top+surface.Height/3);
+    window.lastPointer=Cursor.Position;window.lastActivity=DateTime.UtcNow.AddSeconds(-5);window.RefreshOverlays();
+    if (window.overlay.Visible) throw new Exception("Episode controls did not hide before intro rewind test");
     window.engine.Position=.1f;
-    EpisodeWait(()=>window.engine.Time>=1200 && window.engine.Time<4000,3000,"Intro rewind did not seek");
-    window.UpdateEpisodePlayback(3);
-    if (!window.skipIntroButton.Visible) throw new Exception("Rewinding intro did not restore skip button");
+    EpisodeWait(()=>window.engine.Time>=1200 && window.engine.Time<4000 && window.overlay.Visible && window.skipIntroButton.Visible,3000,"Rewinding intro did not restore hidden skip controls");
     window.skipIntroButton.PerformClick();
     window.engine.Position=.72f;
     EpisodeWait(()=>window.episodeCountdown>=0,4000,"Credits countdown missing");

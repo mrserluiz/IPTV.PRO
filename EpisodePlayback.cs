@@ -10,18 +10,26 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
-// All marker times use milliseconds. Unknown markers remain -1; never infer
-// credits from a fixed number of seconds before the end of an episode.
+// All marker times use milliseconds. Exact timings take priority over optional
+// user-adjustable estimates, which are explicitly identified in the player.
 public sealed class EpisodeMarkers {
  public long IntroStart = -1, IntroEnd = -1, CreditsStart = -1;
+ public bool IntroEstimated,CreditsEstimated;
  public EpisodeMarkers Copy() { return (EpisodeMarkers)MemberwiseClone(); }
- public bool HasIntro(long length) { return IntroStart >= 0 && IntroEnd > IntroStart && IntroEnd < length; }
+ public bool HasIntro(long length) { return IntroStart >= 0 && IntroEnd > IntroStart && (length<=0 || IntroEnd < length); }
  public bool HasCredits(long length) { return CreditsStart > 0 && CreditsStart < length; }
 }
 
 public partial class XCIPTVPC {
  List<Entry> episodeQueue = new List<Entry>();
  EpisodeMarkers episodeMarkers = new EpisodeMarkers();
+ EpisodeMarkers episodeDetectedMarkers = new EpisodeMarkers();
+ Dictionary<string,List<Entry>> seriesEpisodeQueues=new Dictionary<string,List<Entry>>();
+ long episodeKnownTime,episodeKnownLength;
+ bool episodeAtEnd,episodeQueueRefreshed,episodeQueueRefreshing,episodeLengthFromPlayer;
+ DateTime episodeProgressAt;
+ bool useEstimatedSkips=true,autoEstimatedCredits=true;
+ int estimatedIntroSeconds=90,estimatedCreditsSeconds=90;
  Button nextEpisodeButton, cancelEpisodeButton, skipIntroButton;
  FloatingPanel introPrompt, nextEpisodePrompt;
  Panel episodeNoticeRow;
@@ -71,22 +79,28 @@ public partial class XCIPTVPC {
 
  static List<Entry> ParseEpisodes(object raw, Entry series) {
   var list = new List<Entry>();
-  foreach (var season in Dict(raw)) foreach (var value in Rows(season.Value)) {
+  IEnumerable<KeyValuePair<string,object>> seasons=Dict(raw);
+  if(raw is object[])seasons=Rows(raw).Select(Dict).GroupBy(d=>Get(d,"season","1")).Select(g=>new KeyValuePair<string,object>(g.Key,g.Cast<object>().ToArray()));
+  foreach (var season in seasons) foreach (var value in Rows(season.Value)) {
    var data = Dict(value);
-   if (string.IsNullOrWhiteSpace(Get(data,"id"))) continue;
-   object info;
+   string id=First(data,"id","episode_id");
+   if (string.IsNullOrWhiteSpace(id)) continue;
+   object info;long duration=0;
    var markers = ReadEpisodeMarkers(data);
    if (data.TryGetValue("info", out info)) {
-    var extra = ReadEpisodeMarkers(Dict(info));
+    var details=Dict(info);object durationValue;
+    if(details.TryGetValue("duration_secs",out durationValue))duration=Math.Max(0,MarkerSeconds(durationValue));
+    if(duration<=0 && details.TryGetValue("duration",out durationValue))duration=Math.Max(0,MarkerSeconds(durationValue));
+    var extra = ReadEpisodeMarkers(details);
     if (extra.IntroStart >= 0) markers.IntroStart = extra.IntroStart;
     if (extra.IntroEnd >= 0) markers.IntroEnd = extra.IntroEnd;
     if (extra.CreditsStart >= 0) markers.CreditsStart = extra.CreditsStart;
    }
    list.Add(new Entry {
     Name="T"+season.Key+" · "+Get(data,"episode_num")+" · "+Get(data,"title"),
-    Id=Get(data,"id"), Extension=Get(data,"container_extension","mp4"),
+    Id=id, Extension=string.IsNullOrWhiteSpace(Get(data,"container_extension"))?"mp4":Get(data,"container_extension").TrimStart('.'),
     Icon=series.Icon, Details=series.Details, FavoriteTarget=series,
-    SeasonNumber=EpisodeNumber(season.Key), EpisodeNumber=EpisodeNumber(Get(data,"episode_num")), Markers=markers
+    SeasonNumber=EpisodeNumber(season.Key), EpisodeNumber=EpisodeNumber(Get(data,"episode_num")), Markers=markers, DurationMs=duration
    });
   }
   // Stable sorting also preserves provider order when an episode has no number.
@@ -157,8 +171,8 @@ public partial class XCIPTVPC {
  void PlaceEpisodePrompt(FloatingPanel prompt,PromptMotion motion,Rectangle video,bool menuVisible,int height) {
   int width=Math.Max(250,Math.Min(320,(int)(video.Width*.23)));
   // Reserve the full countdown text, including its final digit, at any DPI.
-  if(prompt==nextEpisodePrompt && episodeCountdown>=0)
-   width=Math.Max(width,TextRenderer.MeasureText(episodeNotice.Text,episodeNotice.Font).Width+cancelEpisodeButton.Width+16);
+  if(prompt==nextEpisodePrompt && episodeNotice.Text.Length>0)
+   width=Math.Max(width,TextRenderer.MeasureText(episodeNotice.Text,episodeNotice.Font).Width+(episodeCountdown>=0?cancelEpisodeButton.Width:0)+16);
   width=Math.Min(width,Math.Max(200,video.Width-32));
   int right=video.Right-18;
   int bottom=menuVisible ? overlay.Top-10 : video.Bottom-18;
@@ -182,7 +196,7 @@ public partial class XCIPTVPC {
  void RefreshEpisodePrompts(Rectangle video,bool menuVisible) {
   if(showIntroPrompt)PlaceEpisodePrompt(introPrompt,introPromptMotion,video,menuVisible,38);
   else HideEpisodePrompt(introPrompt,introPromptMotion);
-  if(showNextEpisodePrompt)PlaceEpisodePrompt(nextEpisodePrompt,nextPromptMotion,video,menuVisible,episodeCountdown>=0?64:38);
+  if(showNextEpisodePrompt)PlaceEpisodePrompt(nextEpisodePrompt,nextPromptMotion,video,menuVisible,episodeNotice.Text.Length>0?64:38);
   else HideEpisodePrompt(nextEpisodePrompt,nextPromptMotion);
  }
 
@@ -190,38 +204,92 @@ public partial class XCIPTVPC {
   if (engine==null || !engine.Seekable || recorder!=null || !episodeMarkers.HasIntro(engine.Length)) return;
   long time=engine.Time;
   if (time<episodeMarkers.IntroStart || time>=episodeMarkers.IntroEnd) return;
-  engine.Position=(float)episodeMarkers.IntroEnd/engine.Length;
+  engine.SeekTo(episodeMarkers.IntroEnd);
   showIntroPrompt=false;skipIntroButton.Visible=false;
   HideEpisodePrompt(introPrompt,introPromptMotion);
  }
 
+ static bool SameEpisode(Entry one,Entry two) {
+  if(one==null || two==null)return false;
+  return !string.IsNullOrEmpty(one.Id) && !string.IsNullOrEmpty(two.Id) ? string.Equals(one.Id,two.Id,StringComparison.Ordinal) : ReferenceEquals(one,two);
+ }
+
+ void RememberEpisodeQueue(Entry series,List<Entry> list) {
+  if(series!=null)seriesEpisodeQueues[SeriesPlaybackKey(series)]=list.OrderBy(e=>e.SeasonNumber).ThenBy(e=>e.EpisodeNumber).ToList();
+ }
+
  Entry NextEpisode() {
-  int index = episodeQueue.IndexOf(currentMedia);
-  return index >= 0 && index+1 < episodeQueue.Count ? episodeQueue[index+1] : null;
+  int index=episodeQueue.FindIndex(e=>SameEpisode(e,currentMedia));
+  return index>=0 && index+1<episodeQueue.Count ? episodeQueue[index+1] : null;
+ }
+
+ static void ApplyEstimatedMarkers(EpisodeMarkers markers,long length,bool enabled,int introSeconds,int creditsSeconds) {
+  if(!enabled || length<=0 || length<Math.Max(introSeconds,creditsSeconds)*4000L)return;
+  if(introSeconds>0 && !markers.HasIntro(length)) {markers.IntroStart=0;markers.IntroEnd=introSeconds*1000L;markers.IntroEstimated=true;}
+  if(creditsSeconds>0 && !markers.HasCredits(length)) {markers.CreditsStart=length-creditsSeconds*1000L;markers.CreditsEstimated=true;}
+ }
+
+ void ResolveEpisodeMarkers() {
+  var resolved=episodeDetectedMarkers.Copy();object raw;
+  string key=SeriesPlaybackKey();
+  if(savedIntros.TryGetValue(key,out raw)) {
+   var configured=ReadEpisodeMarkers(Dict(raw));
+   resolved.IntroStart=configured.IntroStart;resolved.IntroEnd=configured.IntroEnd;
+  }
+  if(currentMedia!=null && savedCredits.TryGetValue(key+":"+currentMedia.Id,out raw))resolved.CreditsStart=MarkerSeconds(raw);
+  ApplyEstimatedMarkers(resolved,episodeKnownLength,useEstimatedSkips,estimatedIntroSeconds,estimatedCreditsSeconds);
+  episodeMarkers=resolved;
  }
 
  void BeginEpisode(Entry entry) {
   episodeGeneration++;
-  episodeQueue = kind=="series" && episodes && entry.FavoriteTarget!=null && entries.Contains(entry)
-   ? new List<Entry>(entries) : new List<Entry>();
-  episodeMarkers=(entry.Markers??new EpisodeMarkers()).Copy();
-  episodePlaying=episodeCancelled=false;
-  chapterAttempts=0; nextChapterCheck=DateTime.UtcNow;
-  episodeCountdown=-1; episodeTick=DateTime.UtcNow;
-  if (episodeQueue.Count>0) {
-   object raw;
-   if (savedIntros.TryGetValue(SeriesPlaybackKey(),out raw)) {
-    var configured=ReadEpisodeMarkers(Dict(raw));
-    episodeMarkers.IntroStart=configured.IntroStart; episodeMarkers.IntroEnd=configured.IntroEnd;
-   }
-   if (savedCredits.TryGetValue(SeriesPlaybackKey()+":"+entry.Id,out raw)) episodeMarkers.CreditsStart=MarkerSeconds(raw);
+  var parent=entry.FavoriteTarget;
+  if(parent==null) {
+   var matches=seriesEpisodeQueues.Values.Where(list=>list.Any(e=>SameEpisode(e,entry))).ToList();
+   if(matches.Count==1) {var stored=matches[0].First(e=>SameEpisode(e,entry));parent=stored.FavoriteTarget;entry.FavoriteTarget=parent;}
   }
-  UpdateEpisodeControls();
+  List<Entry> queue;
+  if(parent!=null && seriesEpisodeQueues.TryGetValue(SeriesPlaybackKey(parent),out queue) && queue.Any(e=>SameEpisode(e,entry)))
+   episodeQueue=new List<Entry>(queue);
+  else {
+   episodeQueue=parent==null ? new List<Entry>() : entries.Where(e=>e.FavoriteTarget!=null && e.FavoriteTarget.Id==parent.Id).OrderBy(e=>e.SeasonNumber).ThenBy(e=>e.EpisodeNumber).ToList();
+   if(parent!=null && !episodeQueue.Any(e=>SameEpisode(e,entry)))episodeQueue.Add(entry);
+   if(parent!=null)RememberEpisodeQueue(parent,episodeQueue);
+  }
+  episodeDetectedMarkers=(entry.Markers??new EpisodeMarkers()).Copy();
+  episodePlaying=episodeCancelled=episodeAtEnd=episodeQueueRefreshed=episodeQueueRefreshing=episodeLengthFromPlayer=false;
+  episodeKnownTime=0;episodeKnownLength=entry.DurationMs;episodeProgressAt=DateTime.UtcNow;
+  chapterAttempts=0;nextChapterCheck=DateTime.UtcNow;
+  episodeCountdown=-1;episodeTick=DateTime.UtcNow;
+  ResolveEpisodeMarkers();UpdateEpisodeControls();
+ }
+
+ static bool ReachedEpisodeEnd(int state,bool seenPlaying,bool endedEvent,long time,long length,double stalledSeconds) {
+  if(!seenPlaying || state==7 || state==4)return false;
+  if(endedEvent || state==6)return true;
+  if(length<=0 || time<=0)return false;
+  if((state==0 || state==5) && time>=length-1500)return true;
+  return state==3 && time>=length-400 && stalledSeconds>=2;
+ }
+
+ async Task RefreshEndedEpisodeQueue() {
+  episodeQueueRefreshed=true;
+  var parent=currentMedia==null?null:currentMedia.FavoriteTarget;
+  if(parent==null || string.IsNullOrEmpty(host) || string.IsNullOrEmpty(parent.Id))return;
+  int generation=episodeGeneration;episodeQueueRefreshing=true;
+  try {
+   var response=Dict(await Fetch(Api("get_series_info&series_id="+Esc(parent.Id))));object raw;
+   if(!response.TryGetValue("episodes",out raw))return;
+   var list=ParseEpisodes(raw,parent);
+   if(generation!=episodeGeneration || !list.Any(e=>SameEpisode(e,currentMedia)))return;
+   RememberEpisodeQueue(parent,list);episodeQueue=list;
+  } catch {status.Text="Não foi possível conferir novos episódios no provedor.";}
+  finally {if(generation==episodeGeneration){episodeQueueRefreshing=false;UpdateEpisodeControls();}}
  }
 
  void CancelEpisodePlayback() {
   episodeGeneration++; episodeQueue.Clear(); episodeCountdown=-1;
-  episodePlaying=false; UpdateEpisodeControls();
+  episodePlaying=episodeAtEnd=false;episodeQueueRefreshing=false; UpdateEpisodeControls();
  }
 
  static void MergeChapterMarkers(EpisodeMarkers markers, IList<EmbeddedVlc.Chapter> chapters, long length) {
@@ -240,23 +308,34 @@ public partial class XCIPTVPC {
 
  async void UpdateEpisodePlayback(int state) {
   DateTime now=DateTime.UtcNow;
-  double elapsed=Math.Max(0,Math.Min(1,(now-episodeTick).TotalSeconds)); episodeTick=now;
-  if (episodeQueue.Count==0 || episodeAdvancing || closingCinema || !playbackScreen.Visible || engine==null) return;
-  if (state==3) episodePlaying=true;
-  if (state==7 || state==5) { episodeCountdown=-1; UpdateEpisodeControls(); return; }
-  if (recordDialog || recorder!=null || seeking || !Enabled || busy || (state!=3 && state!=6)) {UpdateEpisodeControls();return;}
-  long length=engine.Length, time=engine.Time;
-  if (state==3 && chapterAttempts<8 && now>=nextChapterCheck && length>0) {
-   nextChapterCheck=now.AddSeconds(2); chapterAttempts++;
-   try { MergeChapterMarkers(episodeMarkers,engine.Chapters(),length); } catch (EntryPointNotFoundException) { chapterAttempts=8; }
+  double elapsed=Math.Max(0,Math.Min(1,(now-episodeTick).TotalSeconds));episodeTick=now;
+  if(episodeQueue.Count==0 || episodeAdvancing || closingCinema || !playbackScreen.Visible || engine==null)return;
+  if(state==3)episodePlaying=true;
+  long time=engine.Time,length=engine.Length;
+  if(length>0){episodeKnownLength=length;episodeLengthFromPlayer=true;}
+  if((state==3 || state==4) && time>=0) {
+   if(Math.Abs(time-episodeKnownTime)>=50)episodeProgressAt=now;
+   episodeKnownTime=time;
   }
+  episodeAtEnd=ReachedEpisodeEnd(state,episodePlaying,engine.EndReached,episodeKnownTime,episodeLengthFromPlayer?episodeKnownLength:0,(now-episodeProgressAt).TotalSeconds);
+  if(state==7 || ((state==5 || state==0) && !episodeAtEnd)){episodeCountdown=-1;UpdateEpisodeControls();return;}
+  if(state==3 && chapterAttempts<8 && now>=nextChapterCheck && episodeKnownLength>0) {
+   nextChapterCheck=now.AddSeconds(2);chapterAttempts++;
+   try{MergeChapterMarkers(episodeDetectedMarkers,engine.Chapters(),episodeKnownLength);}catch(EntryPointNotFoundException){chapterAttempts=8;}
+  }
+  ResolveEpisodeMarkers();
+  if(episodeAtEnd && NextEpisode()==null && !episodeQueueRefreshed) {
+   int generation=episodeGeneration;await RefreshEndedEpisodeQueue();
+   if(generation!=episodeGeneration || engine==null || !playbackScreen.Visible)return;
+  }
+  if(recordDialog || recorder!=null || seeking || !Enabled || busy || episodeQueueRefreshing || (state!=3 && !episodeAtEnd)){UpdateEpisodeControls();return;}
+  bool credits=episodeMarkers.HasCredits(episodeKnownLength) && episodeKnownTime>=episodeMarkers.CreditsStart;
   bool trigger=autoEpisodes && !episodeCancelled && episodePlaying && NextEpisode()!=null &&
-   (state==6 || (state==3 && autoCredits && episodeMarkers.HasCredits(length) && time>=episodeMarkers.CreditsStart));
-  if (!trigger) { episodeCountdown=-1; UpdateEpisodeControls(); return; }
-  if (episodeCountdown<0) episodeCountdown=5;
-  else episodeCountdown-=elapsed;
+   (episodeAtEnd || (state==3 && autoCredits && credits && (!episodeMarkers.CreditsEstimated || autoEstimatedCredits)));
+  if(!trigger){episodeCountdown=-1;UpdateEpisodeControls();return;}
+  if(episodeCountdown<0)episodeCountdown=5;else episodeCountdown-=elapsed;
   UpdateEpisodeControls();
-  if (episodeCountdown<=0) await AdvanceEpisode();
+  if(episodeCountdown<=0)await AdvanceEpisode();
  }
 
  async Task AdvanceEpisode() {
@@ -278,25 +357,31 @@ public partial class XCIPTVPC {
   if(introPrompt==null)return;
   bool active=episodeQueue.Count>0 && episodePlaying && !episodeAdvancing && engine!=null && playbackScreen!=null && playbackScreen.Visible && recorder==null;
   int state=engine==null?0:engine.State;
-  bool available=active && (state==3 || state==4 || state==6);
-  long time=engine==null?0:engine.Time,length=engine==null?0:engine.Length;
-  bool credits=state==6 || (episodeMarkers.HasCredits(length) && time>=episodeMarkers.CreditsStart);
-  showIntroPrompt=available && !credits && engine.Seekable && episodeMarkers.HasIntro(length) && time>=episodeMarkers.IntroStart && time<episodeMarkers.IntroEnd;
-  showNextEpisodePrompt=available && credits && NextEpisode()!=null;
-  skipIntroButton.Visible=showIntroPrompt;
-  nextEpisodeButton.Visible=showNextEpisodePrompt;
+  bool available=active && (state==3 || state==4 || episodeAtEnd);
+  long time=episodeKnownTime,length=episodeKnownLength;
+  bool credits=episodeAtEnd || (episodeMarkers.HasCredits(length) && time>=episodeMarkers.CreditsStart);
+  showIntroPrompt=available && !credits && episodeMarkers.HasIntro(length) && time>=episodeMarkers.IntroStart && time<episodeMarkers.IntroEnd;
+  showNextEpisodePrompt=available && credits && (NextEpisode()!=null || episodeAtEnd);
+  skipIntroButton.Text=episodeMarkers.IntroEstimated?"Pular intro · estimativa ▶":"Pular intro ▶";
+  skipIntroButton.Visible=showIntroPrompt;skipIntroButton.Enabled=engine!=null && engine.Seekable;
+  buttonHints.SetToolTip(skipIntroButton,skipIntroButton.Enabled ? episodeMarkers.IntroEstimated ? "Tempo aproximado: pular até "+Clock(episodeMarkers.IntroEnd)+". Ajuste em Configurações gerais." : "Pular até "+Clock(episodeMarkers.IntroEnd) : "Esta fonte não permite avançar no vídeo.");
+  nextEpisodeButton.Visible=showNextEpisodePrompt && NextEpisode()!=null;
   nextEpisodeButton.Enabled=!episodeAdvancing;
   bool countdown=showNextEpisodePrompt && episodeCountdown>=0;
-  episodeNoticeRow.Visible=cancelEpisodeButton.Visible=countdown;
-  episodeNotice.Text=countdown ? "REPRODUÇÃO AUTOMÁTICA EM "+Math.Max(1,(int)Math.Ceiling(episodeCountdown)) : "";
+  bool estimated=showNextEpisodePrompt && episodeMarkers.CreditsEstimated && !episodeAtEnd && !episodeCancelled;
+  bool last=showNextEpisodePrompt && NextEpisode()==null;
+  episodeNoticeRow.Visible=countdown || estimated || last;
+  cancelEpisodeButton.Visible=countdown;
+  episodeNotice.Text=countdown ? "PRÓXIMO EM "+Math.Max(1,(int)Math.Ceiling(episodeCountdown))+" s"+(estimated?" · ESTIMATIVA":"") :
+   last ? episodeQueueRefreshing?"Conferindo próximos episódios…":"Último episódio disponível no catálogo" : estimated?"CRÉDITOS ESTIMADOS · AJUSTÁVEL":"";
   if(!showIntroPrompt)HideEpisodePrompt(introPrompt,introPromptMotion);
   if(!showNextEpisodePrompt)HideEpisodePrompt(nextEpisodePrompt,nextPromptMotion);
  }
 
- string SeriesPlaybackKey() {
-  var series=currentMedia==null ? null : currentMedia.FavoriteTarget;
-  string identity=(host??"")+"\n"+(username??"")+"\n"+(series==null ? "" : series.Id);
-  using (var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-","");
+ string SeriesPlaybackKey() {return SeriesPlaybackKey(currentMedia==null?null:currentMedia.FavoriteTarget);}
+ string SeriesPlaybackKey(Entry series) {
+  string identity=(host??"")+"\n"+(username??"")+"\n"+(series==null?"":series.Id);
+  using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-","");
  }
 
  void LoadEpisodePreferences() {
@@ -306,6 +391,10 @@ public partial class XCIPTVPC {
    var saved=Dict(new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path)));
    autoEpisodes=Get(saved,"autoplay","True").Equals("True",StringComparison.OrdinalIgnoreCase);
    autoCredits=Get(saved,"skipCredits","True").Equals("True",StringComparison.OrdinalIgnoreCase);
+   useEstimatedSkips=Get(saved,"estimatedSkips","True").Equals("True",StringComparison.OrdinalIgnoreCase);
+   autoEstimatedCredits=Get(saved,"autoEstimatedCredits","True").Equals("True",StringComparison.OrdinalIgnoreCase);
+   estimatedIntroSeconds=ReadEstimatedSeconds(saved,"estimatedIntroSeconds",90);
+   estimatedCreditsSeconds=ReadEstimatedSeconds(saved,"estimatedCreditsSeconds",90);
    object raw;
    if (saved.TryGetValue("intros",out raw)) savedIntros=Dict(raw);
    if (saved.TryGetValue("credits",out raw)) savedCredits=Dict(raw);
@@ -316,49 +405,79 @@ public partial class XCIPTVPC {
   try {
    Directory.CreateDirectory(dataDir);
    string path=Path.Combine(dataDir,"series-playback.json"), temporary=path+".tmp";
-   var saved=new Dictionary<string,object>{{"autoplay",autoEpisodes},{"skipCredits",autoCredits},{"intros",savedIntros},{"credits",savedCredits}};
+   var saved=new Dictionary<string,object>{{"autoplay",autoEpisodes},{"skipCredits",autoCredits},{"estimatedSkips",useEstimatedSkips},{"autoEstimatedCredits",autoEstimatedCredits},{"estimatedIntroSeconds",estimatedIntroSeconds},{"estimatedCreditsSeconds",estimatedCreditsSeconds},{"intros",savedIntros},{"credits",savedCredits}};
    File.WriteAllText(temporary,new JavaScriptSerializer().Serialize(saved));
    if (File.Exists(path)) File.Replace(temporary,path,null); else File.Move(temporary,path);
   } catch { MessageBox.Show(this,"Os ajustes valem nesta sessão, mas não foi possível salvá-los.","Episódios"); }
  }
 
+ static int ReadEstimatedSeconds(Dictionary<string,object> saved,string key,int fallback) {
+  int value;return int.TryParse(Get(saved,key),out value) && value>=0 && value<=600?value:fallback;
+ }
+
+ string EpisodeDiagnostics() {
+  return "XCIPTV-PC "+AppUpdater.CurrentVersion.ToString(3)+Environment.NewLine+
+   "Episódios reconhecidos: "+episodeQueue.Count+"; próximo: "+(NextEpisode()==null?"ausente":"disponível")+Environment.NewLine+
+   "Player: "+(engine==null?"não iniciado":engine.State.ToString())+"; fim recebido: "+(engine!=null && engine.EndReached)+"; fim reconhecido: "+episodeAtEnd+Environment.NewLine+
+   "Tempo: "+Clock(episodeKnownTime)+" / "+Clock(episodeKnownLength)+Environment.NewLine+
+   "Abertura: "+(episodeMarkers.HasIntro(episodeKnownLength)?episodeMarkers.IntroEstimated?"estimativa":"marcação":"não informada")+
+   "; créditos: "+(episodeMarkers.HasCredits(episodeKnownLength)?episodeMarkers.CreditsEstimated?"estimativa":"marcação":"não informados")+Environment.NewLine+
+   "Automático: "+autoEpisodes+"; antecipar créditos: "+autoCredits+"; estimativas: "+useEstimatedSkips+"; automático estimado: "+autoEstimatedCredits;
+ }
+
+ string EpisodeTimingSummary() {
+  return "Abertura: "+(episodeMarkers.HasIntro(episodeKnownLength)?(episodeMarkers.IntroEstimated?"estimativa até ":"marcação até ")+Clock(episodeMarkers.IntroEnd):"sem marcação")+Environment.NewLine+
+   "Créditos: "+(episodeMarkers.HasCredits(episodeKnownLength)?episodeMarkers.CreditsEstimated?"estimativa nos últimos "+estimatedCreditsSeconds+" s":"marcação em "+Clock(episodeMarkers.CreditsStart):"sem marcação")+Environment.NewLine+
+   "Próximo: "+(NextEpisode()==null?"nenhum disponível no catálogo":NextEpisode().Name)+Environment.NewLine+
+   "Passagem automática: "+(autoEpisodes?"ligada":"desligada");
+ }
+
  void ShowEpisodeOptions() {
-  if (episodeQueue.Count==0 || engine==null) return;
+  if(episodeQueue.Count==0 || engine==null)return;
   recordDialog=true;
   try {
-   using (var dialog=new Form { Text="Série / abertura e créditos",ClientSize=new Size(540,415),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false }) {
-    var autoplay=new CheckBox { Text="Reproduzir próximo episódio automaticamente",Checked=autoEpisodes,AutoSize=true,Location=new Point(20,20) };
-    var intros=new Label { Text="O botão Pular intro aparece durante a abertura marcada.",AutoSize=true,Location=new Point(20,52) };
-    var credits=new CheckBox { Text="Ir ao próximo nos créditos (contagem de 5 segundos)",Checked=autoCredits,AutoSize=true,Location=new Point(20,84) };
-    var note=new Label { Text="Usa marcações do catálogo ou capítulos nomeados do vídeo.\nSem marcações, só avança quando o episódio termina.\nAjuste opcional em segundos; 0 no fim desativa a marcação manual.",Location=new Point(20,118),Size=new Size(500,65) };
-    var introLabel=new Label { Text="Abertura desta série: início / fim",Location=new Point(20,194),AutoSize=true };
-    var start=new NumericUpDown { Minimum=0,Maximum=86400,Value=Math.Min(86400,Math.Max(0,episodeMarkers.IntroStart/1000)),Location=new Point(325,190),Width=85 };
-    var end=new NumericUpDown { Minimum=0,Maximum=86400,Value=Math.Min(86400,Math.Max(0,episodeMarkers.IntroEnd/1000)),Location=new Point(425,190),Width=85 };
-    var warning=new Label { Text="A abertura manual vale para a série inteira. Ela pode variar entre episódios.",Location=new Point(20,225),Size=new Size(500,36) };
-    var creditsLabel=new Label { Text="Créditos só deste episódio: início",Location=new Point(20,270),AutoSize=true };
-    var creditTime=new NumericUpDown { Minimum=0,Maximum=86400,Value=Math.Min(86400,Math.Max(0,episodeMarkers.CreditsStart/1000)),Location=new Point(325,266),Width=85 };
-    var mark=new Button { Text="Usar posição atual",Location=new Point(325,300),Size=new Size(185,30) };
-    mark.Click+=(s,e)=>creditTime.Value=Math.Min(86400,Math.Max(0,engine.Time/1000));
-    var save=new Button { Text="Salvar",DialogResult=DialogResult.OK,Location=new Point(325,365),Size=new Size(85,30) };
-    var cancel=new Button { Text="Cancelar",DialogResult=DialogResult.Cancel,Location=new Point(425,365),Size=new Size(85,30) };
-    dialog.Controls.AddRange(new Control[]{autoplay,intros,credits,note,introLabel,start,end,warning,creditsLabel,creditTime,mark,save,cancel});dialog.AcceptButton=save;dialog.CancelButton=cancel;
-    if (dialog.ShowDialog(this)!=DialogResult.OK) return;
-    autoEpisodes=autoplay.Checked;autoCredits=credits.Checked;
-    // Do not save detected markers as series-wide defaults without editing them.
-    if ((long)start.Value!=Math.Max(0,episodeMarkers.IntroStart/1000) || (long)end.Value!=Math.Max(0,episodeMarkers.IntroEnd/1000)) {
-     if (end.Value>start.Value) {
-      savedIntros[SeriesPlaybackKey()]=new Dictionary<string,object>{{"intro_start",start.Value},{"intro_end",end.Value}};
-      episodeMarkers.IntroStart=(long)start.Value*1000;episodeMarkers.IntroEnd=(long)end.Value*1000;
-     } else { savedIntros.Remove(SeriesPlaybackKey());episodeMarkers.IntroStart=episodeMarkers.IntroEnd=-1; }
-    }
-    if ((long)creditTime.Value!=Math.Max(0,episodeMarkers.CreditsStart/1000)) {
-     if (creditTime.Value>0) savedCredits[SeriesPlaybackKey()+":"+currentMedia.Id]=creditTime.Value;
-     else savedCredits.Remove(SeriesPlaybackKey()+":"+currentMedia.Id);
-     episodeMarkers.CreditsStart=creditTime.Value>0 ? (long)creditTime.Value*1000 : -1;
-    }
-    episodeCountdown=-1; SaveEpisodePreferences();
+   using(var dialog=new Form {Text="Abertura e créditos da série",ClientSize=new Size(620,520),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}) {
+    var source=new Label {Text=EpisodeTimingSummary(),Location=new Point(20,15),Size=new Size(580,88),AutoEllipsis=true};
+    var defaults=new Label {Text="Estimativas padrão para séries sem marcações (segundos)",Location=new Point(20,112),Size=new Size(580,25)};
+    var introEstimateLabel=new Label {Text="Abertura até:",Location=new Point(20,146),AutoSize=true};
+    var introEstimate=new NumericUpDown {Minimum=0,Maximum=600,Value=estimatedIntroSeconds,Location=new Point(155,142),Width=90};
+    var creditEstimateLabel=new Label {Text="Últimos segundos:",Location=new Point(280,146),AutoSize=true};
+    var creditEstimate=new NumericUpDown {Minimum=0,Maximum=600,Value=estimatedCreditsSeconds,Location=new Point(450,142),Width=90};
+    var approximateNote=new Label {Text="0 desativa a estimativa correspondente. Estimativas podem variar e encurtar cenas; prefira as marcações exatas abaixo quando souber os tempos.",Location=new Point(20,178),Size=new Size(580,42)};
+    object raw;bool hasIntro=savedIntros.TryGetValue(SeriesPlaybackKey(),out raw);
+    var manualIntro=new CheckBox {Text="Usar abertura exata nesta série",Checked=hasIntro,AutoSize=true,Location=new Point(20,230)};
+    var introLabel=new Label {Text="Início / fim (s)",Location=new Point(20,270),AutoSize=true};
+    var start=new NumericUpDown {Minimum=0,Maximum=86400,Value=Math.Min(86400,Math.Max(0,episodeMarkers.IntroStart/1000)),Location=new Point(155,265),Width=90};
+    var end=new NumericUpDown {Minimum=0,Maximum=86400,Value=Math.Min(86400,Math.Max(0,episodeMarkers.IntroEnd/1000)),Location=new Point(265,265),Width=90};
+    var markIntro=new Button {Text="Fim = posição atual",Location=new Point(390,261),Size=new Size(190,30)};
+    markIntro.Click+=(s,e)=>{end.Value=Math.Min(86400,Math.Max(0,engine.Time/1000));manualIntro.Checked=true;};
+    bool hasCredits=savedCredits.ContainsKey(SeriesPlaybackKey()+":"+currentMedia.Id);
+    var manualCredits=new CheckBox {Text="Usar início exato dos créditos neste episódio",Checked=hasCredits,AutoSize=true,Location=new Point(20,315)};
+    var creditLabel=new Label {Text="Início (segundos)",Location=new Point(20,355),AutoSize=true};
+    var creditTime=new NumericUpDown {Minimum=0,Maximum=86400,Value=Math.Min(86400,Math.Max(0,episodeMarkers.CreditsStart/1000)),Location=new Point(155,350),Width=110};
+    var markCredits=new Button {Text="Usar posição atual",Location=new Point(300,346),Size=new Size(280,30)};
+    markCredits.Click+=(s,e)=>{creditTime.Value=Math.Min(86400,Math.Max(0,engine.Time/1000));manualCredits.Checked=true;};
+    var note=new Label {Text="As marcas exatas têm preferência sobre estimativas. A abertura é salva por série; o início exato dos créditos é salvo só neste episódio.",Location=new Point(20,401),Size=new Size(580,42)};
+    var copy=new Button {Text="Copiar diagnóstico",Location=new Point(20,465),Size=new Size(180,30)};
+    copy.Click+=(s,e)=>{try{Clipboard.SetText(EpisodeDiagnostics());copy.Text="Diagnóstico copiado";}catch{MessageBox.Show(dialog,EpisodeDiagnostics(),"Reprodução");}};
+    var save=new Button {Text="Salvar",Location=new Point(400,465),Size=new Size(85,30)};
+    var cancel=new Button {Text="Cancelar",DialogResult=DialogResult.Cancel,Location=new Point(505,465),Size=new Size(85,30)};
+    save.Click+=(s,e)=>{
+     if(manualIntro.Checked && (end.Value<=start.Value || (episodeKnownLength>0 && end.Value*1000>=episodeKnownLength))) {MessageBox.Show(dialog,"O fim da abertura deve ser maior que o início e menor que a duração do episódio.");return;}
+     if(manualCredits.Checked && (creditTime.Value<=0 || (episodeKnownLength>0 && creditTime.Value*1000>=episodeKnownLength))) {MessageBox.Show(dialog,"Informe o início dos créditos dentro da duração do episódio.");return;}
+     dialog.DialogResult=DialogResult.OK;
+    };
+    dialog.Controls.AddRange(new Control[]{source,defaults,introEstimateLabel,introEstimate,creditEstimateLabel,creditEstimate,approximateNote,manualIntro,introLabel,start,end,markIntro,manualCredits,creditLabel,creditTime,markCredits,note,copy,save,cancel});
+    dialog.AcceptButton=save;dialog.CancelButton=cancel;
+    if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+    estimatedIntroSeconds=(int)introEstimate.Value;estimatedCreditsSeconds=(int)creditEstimate.Value;
+    if(manualIntro.Checked)savedIntros[SeriesPlaybackKey()]=new Dictionary<string,object>{{"intro_start",start.Value},{"intro_end",end.Value}};
+    else savedIntros.Remove(SeriesPlaybackKey());
+    if(manualCredits.Checked)savedCredits[SeriesPlaybackKey()+":"+currentMedia.Id]=creditTime.Value;
+    else savedCredits.Remove(SeriesPlaybackKey()+":"+currentMedia.Id);
+    episodeCountdown=-1;ResolveEpisodeMarkers();SaveEpisodePreferences();
    }
-  } finally { recordDialog=false;episodeTick=lastActivity=DateTime.UtcNow;UpdateEpisodeControls(); }
+  } finally {recordDialog=false;episodeTick=lastActivity=DateTime.UtcNow;UpdateEpisodeControls();}
  }
 
  static void EpisodeDataTest() {
@@ -372,6 +491,17 @@ public partial class XCIPTVPC {
    throw new Exception("Provider timestamp conversion failed");
   foreach(var value in new object[]{null,true,"NaN","Infinity",-1,"bad","25:00:00"})
    if (MarkerSeconds(value)!=-1) throw new Exception("Invalid episode marker accepted");
+  var unmarked=new EpisodeMarkers();ApplyEstimatedMarkers(unmarked,1800000,true,90,90);
+  if(!unmarked.IntroEstimated || !unmarked.CreditsEstimated || unmarked.IntroEnd!=90000 || unmarked.CreditsStart!=1710000)throw new Exception("Missing markers did not receive explicit configurable estimates");
+  var exact=markers.Copy();ApplyEstimatedMarkers(exact,3000000,true,60,60);
+  if(exact.IntroEstimated || exact.CreditsEstimated || exact.IntroEnd!=markers.IntroEnd || exact.CreditsStart!=markers.CreditsStart)throw new Exception("Estimates overwrote exact markers");
+  var shortVideo=new EpisodeMarkers();ApplyEstimatedMarkers(shortVideo,20000,true,90,90);
+  if(shortVideo.HasIntro(20000) || shortVideo.HasCredits(20000))throw new Exception("Long default estimates applied to a short clip");
+  var flat=ParseEpisodes(new JavaScriptSerializer().DeserializeObject("[{\"episode_id\":\"flat\",\"season\":2,\"episode_num\":3,\"container_extension\":\"\",\"info\":{\"duration_secs\":2400}}]"),series);
+  if(flat.Count!=1 || flat[0].DurationMs!=2400000 || flat[0].Extension!="mp4")throw new Exception("Alternate provider episode metadata failed");
+  if(!SameEpisode(new Entry{Id="stable"},new Entry{Id="stable"}) || SameEpisode(new Entry{Id="one"},new Entry{Id="two"}))throw new Exception("Stable episode identity failed");
+  if(!ReachedEpisodeEnd(6,true,false,1000,0,0) || !ReachedEpisodeEnd(5,true,true,0,0,0) || !ReachedEpisodeEnd(5,true,false,99500,100000,0) || !ReachedEpisodeEnd(3,true,false,99900,100000,3))throw new Exception("Native end-state recovery failed");
+  if(ReachedEpisodeEnd(4,true,true,99900,100000,3) || ReachedEpisodeEnd(7,true,true,99900,100000,3) || ReachedEpisodeEnd(5,true,false,50000,100000,3) || ReachedEpisodeEnd(3,false,true,1000,0,0))throw new Exception("Pause, errors or incomplete playback treated as episode end");
   var unknown=new EpisodeMarkers();
   MergeChapterMarkers(unknown,new List<EmbeddedVlc.Chapter>{new EmbeddedVlc.Chapter {Name="Chapter 1",Start=0,Duration=1000}},5000);
   if (unknown.HasIntro(5000) || unknown.HasCredits(5000)) throw new Exception("Generic chapter treated as opening/credits");
@@ -420,7 +550,11 @@ public partial class XCIPTVPC {
     var first=new Entry {Id="1",Name="T1 E1",Url=new Uri(path).AbsoluteUri,FavoriteTarget=series,Markers=new EpisodeMarkers {IntroStart=2000,IntroEnd=15000,CreditsStart=30000}};
     var second=new Entry {Id="2",Name="T1 E2",Url=first.Url,FavoriteTarget=series};
     var third=new Entry {Id="3",Name="T2 E1",Url=first.Url,FavoriteTarget=series};
-    window.entries=new List<Entry>{first,second,third};window.engine=new EmbeddedVlc(executable,true);
+    window.entries=new List<Entry>{first,second,third};window.RememberEpisodeQueue(series,window.entries);
+    // Reproduce a reconstructed selected item and a changed/filtered catalog.
+    first=new Entry{Id=first.Id,Name=first.Name,Url=first.Url,Markers=first.Markers};
+    window.entries=new List<Entry>();window.kind="vod";window.episodes=false;
+    window.engine=new EmbeddedVlc(executable,true);
     var start=window.StartMedia(first);
     EpisodeWait(()=>start.IsCompleted && window.engine.State==3 && window.engine.Length>0 && window.engine.Time>=2400,10000,"Episode did not start");start.GetAwaiter().GetResult();
     window.UpdateEpisodePlayback(3);window.Activate();window.RefreshOverlays();WaitUi(100);
@@ -475,7 +609,7 @@ public partial class XCIPTVPC {
     EpisodeWait(()=>window.currentMedia==second && window.engine.State==3 && window.engine.Time>100,6000,"Remote next-episode confirmation failed");
     if(window.introPrompt.Visible || window.nextEpisodePrompt.Visible)throw new Exception("An unmarked episode has premature prompts");
     window.autoEpisodes=false;window.engine.Position=.95f;
-    EpisodeWait(()=>window.engine.State==6,4000,"Synthetic episode did not end");WaitUi(5500);
+    EpisodeWait(()=>window.engine.State==6,4000,"Synthetic episode did not end");EpisodeWait(()=>window.engine.EndReached,1000,"VLC did not publish the real end-of-media event");WaitUi(5500);
     if(window.currentMedia!=second || window.episodeCountdown>=0)throw new Exception("Disabled autoplay was ignored");
     window.autoEpisodes=true;
     EpisodeWait(()=>window.currentMedia==third && window.engine.State==3,8000,"Natural-end episode transition failed");
@@ -488,7 +622,25 @@ public partial class XCIPTVPC {
     window.ReturnFromPlayer();
     if(window.episodeQueue.Count!=0 || window.episodeCountdown>=0 || window.introPrompt.Visible || window.nextEpisodePrompt.Visible || window.WindowState==FormWindowState.Minimized)
      throw new Exception("Player return did not clear independent prompts");
-    window.Close();
+    var estimateSeries=new Entry{Id="estimated-series",Name="Série sem marcações"};
+    var estimateOne=new Entry{Id="estimated-1",Name="Episódio sem marcações",Url=new Uri(path).AbsoluteUri,FavoriteTarget=estimateSeries};
+    var estimateTwo=new Entry{Id="estimated-2",Name="Próximo sem marcações",Url=estimateOne.Url,FavoriteTarget=estimateSeries};
+    window.RememberEpisodeQueue(estimateSeries,new List<Entry>{estimateOne,estimateTwo});
+    window.useEstimatedSkips=window.autoEstimatedCredits=window.autoCredits=window.autoEpisodes=true;
+    window.estimatedIntroSeconds=5;window.estimatedCreditsSeconds=8;
+    var selected=new Entry{Id=estimateOne.Id,Name=estimateOne.Name,Url=estimateOne.Url};
+    var estimatedStart=window.StartMedia(selected);
+    EpisodeWait(()=>estimatedStart.IsCompleted && window.engine.State==3 && window.engine.Time>300 && window.skipIntroButton.Visible,6000,"Unmarked episode did not show an estimated intro prompt");estimatedStart.GetAwaiter().GetResult();
+    if(!window.episodeMarkers.IntroEstimated || !window.skipIntroButton.Text.Contains("estimativa") || selected.FavoriteTarget==null || window.NextEpisode()==null)throw new Exception("Estimated intro or cached sequence recovery failed");
+    window.SnapshotEpisodePrompts("episode-estimated-intro");window.skipIntroButton.PerformClick();
+    EpisodeWait(()=>window.engine.Time>=4900,3000,"Estimated intro did not seek using VLC time");
+    window.engine.SeekTo(33000);
+    EpisodeWait(()=>window.episodeCountdown>=0 && window.nextEpisodePrompt.Visible && window.episodeNotice.Text.Contains("ESTIMATIVA"),4000,"Estimated credits did not show a clearly labeled countdown");
+    window.SnapshotEpisodePrompts("episode-estimated-credits");
+    EpisodeWait(()=>window.currentMedia.Id==estimateTwo.Id && window.engine.State==3,8000,"Estimated credits did not automatically start the next cached episode");
+    window.SaveEpisodePreferences();window.estimatedIntroSeconds=90;window.estimatedCreditsSeconds=90;window.LoadEpisodePreferences();
+    if(window.estimatedIntroSeconds!=5 || window.estimatedCreditsSeconds!=8 || !window.autoEstimatedCredits)throw new Exception("Estimated skip preferences did not persist");
+    window.StopPlayback();window.Close();
    }
   } finally {NativePointer.TestButton(false);try{Directory.Delete(folder,true);}catch{}}
  }

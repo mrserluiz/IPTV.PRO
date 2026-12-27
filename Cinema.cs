@@ -181,7 +181,7 @@ public partial class XCIPTVPC {
  }
  void UpdatePlayback(){if(engine==null)return;int state=engine.State;var pause=pauseButton as GlyphButton;pause.Glyph=state==4||state==6||state==5?"play":"pause";pause.Invalidate();bool canSeek=engine.Seekable&&recorder==null;jumpBack.Enabled=jumpForward.Enabled=seek.Enabled=canSeek;if(!seeking)seek.Value=Math.Max(0,Math.Min(1000,(int)(engine.Position*1000)));playbackTime.Text=Clock(engine.Time);endTime.Text=engine.Length>0?Clock(engine.Length):"AO VIVO";recordButton.Marked=recorder!=null;recordButton.Invalidate();if(recorder!=null&&recorder.State==7&&!recordDialog){MessageBox.Show(this,"O provedor ou o formato não permitiu gravar o trecho. A reprodução continua disponível.","Gravação");DiscardRecording();}if(state==7)status.Text="Falha ao reproduzir esta mídia no VLC.";UpdateEpisodePlayback(state);}
  async Task StartMedia(Entry entry){
-  if(recorder!=null&&!FinishRecording())return;vlc=FindVlc(vlc);if(vlc==null&&!SelectVlc())return;currentMedia=entry;BeginEpisode(entry);currentUrl=entry.Url??host+"/"+(kind=="vod"?"movie":kind)+"/"+Esc(username)+"/"+Esc(password)+"/"+Esc(entry.Id)+"."+Esc(entry.Extension);
+  if(recorder!=null&&!FinishRecording())return;vlc=FindVlc(vlc);if(vlc==null&&!SelectVlc())return;currentMedia=entry;BeginEpisode(entry);currentUrl=entry.Url??host+"/"+(entry.FavoriteTarget!=null?"series":kind=="vod"?"movie":kind)+"/"+Esc(username)+"/"+Esc(password)+"/"+Esc(entry.Id)+"."+Esc(entry.Extension);
   try{ShowPlayback();if(engine==null)engine=new EmbeddedVlc(vlc,false);engine.SetWindow(videoSurface.Handle);engine.Volume(volume.Value);engine.Mute(muted);engine.Play(currentUrl);mediaTitle.Text=entry.Name;playingMetadata.Text=entry.Name+Environment.NewLine+(entry.Details??new MediaDetails()).Summary;ReplaceCover(playingCover,logoImage);lastActivity=DateTime.UtcNow;var image=await LoadArtwork(entry.Details==null?entry.Icon:entry.Details.Cover,false);if(currentMedia==entry&&!closingCinema)ReplaceCover(playingCover,image??logoImage);else if(image!=null)image.Dispose();}
   catch(Exception ex){episodeCancelled=true;if(MessageBox.Show(this,(ex is InvalidOperationException?ex.Message:"Não foi possível iniciar o VLC interno.")+"\nAbrir no VLC externo?","XCIPTV-PC",MessageBoxButtons.YesNo)==DialogResult.Yes)try{ProcessExternal(currentUrl);}catch{MessageBox.Show("Confira a instalação do VLC.");}}
  }
@@ -194,7 +194,7 @@ public partial class XCIPTVPC {
   recordDialog = true;
   try {
    using (var dialog = new Form {
-    Text = "Configurações gerais", ClientSize = new Size(450, 450),
+    Text = "Configurações gerais", ClientSize = new Size(450, 535),
     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
     MaximizeBox = false, MinimizeBox = false, BackColor = Color.FromArgb(9,27,44), ForeColor = Color.White
    }) {
@@ -222,16 +222,23 @@ public partial class XCIPTVPC {
     };
     var autoplay = new CheckBox { Text = "Reproduzir próximo episódio automaticamente", AutoSize = true, Location = new Point(20,235), Checked = autoEpisodes };
     autoplay.CheckedChanged += (s,e) => { autoEpisodes=autoplay.Checked; episodeCountdown=-1; SaveEpisodePreferences(); UpdateEpisodeControls(); };
-    var credits = new CheckBox { Text = "Antecipar próximo nos créditos marcados", AutoSize = true, Location = new Point(20,267), Checked = autoCredits };
+    var credits = new CheckBox { Text = "Antecipar próximo no início dos créditos", AutoSize = true, Location = new Point(20,267), Checked = autoCredits };
     credits.CheckedChanged += (s,e) => { autoCredits=credits.Checked; episodeCountdown=-1; SaveEpisodePreferences(); UpdateEpisodeControls(); };
+    var estimates=new CheckBox {Text="Usar tempos aproximados sem marcações",AutoSize=true,Location=new Point(20,299),Checked=useEstimatedSkips};
+    estimates.CheckedChanged+=(s,e)=>{useEstimatedSkips=estimates.Checked;episodeCountdown=-1;ResolveEpisodeMarkers();SaveEpisodePreferences();UpdateEpisodeControls();};
+    var autoEstimates=new CheckBox {Text="Passagem automática também por estimativa",AutoSize=true,Location=new Point(20,331),Checked=autoEstimatedCredits};
+    autoEstimates.CheckedChanged+=(s,e)=>{autoEstimatedCredits=autoEstimates.Checked;episodeCountdown=-1;SaveEpisodePreferences();UpdateEpisodeControls();};
     var episodeSettings=PlayerButton("Abertura e créditos desta série…",365);
-    episodeSettings.Location=new Point(20,310);episodeSettings.Enabled=episodeQueue.Count>0 && playbackScreen.Visible && engine!=null;
+    episodeSettings.Location=new Point(20,380);episodeSettings.Enabled=episodeQueue.Count>0 && playbackScreen.Visible && engine!=null;
     episodeSettings.Click+=(s,e)=>{configureEpisode=true;dialog.Close();};
+    var diagnostics=PlayerButton("Copiar diagnóstico de reprodução",365);
+    diagnostics.Location=new Point(20,420);diagnostics.Enabled=playbackScreen.Visible && engine!=null;
+    diagnostics.Click+=(s,e)=>{try{Clipboard.SetText(EpisodeDiagnostics());diagnostics.Text="Diagnóstico copiado";}catch{MessageBox.Show(dialog,EpisodeDiagnostics(),"Reprodução");}};
     var note = new Label {
      Text = "Atalhos: espaço pausa/continua; ← / → salta 1 minuto; F11 tela cheia.\nA gravação usa uma segunda conexão com o provedor.",
-     Location = new Point(20,365), Size = new Size(400,65)
+     Location = new Point(20,475), Size = new Size(400,45)
     };
-    dialog.Controls.AddRange(new Control[] { label, slider, aspect, full, update, borderless, autoplay, credits, episodeSettings, note });
+    dialog.Controls.AddRange(new Control[] { label, slider, aspect, full, update, borderless, autoplay, credits, estimates, autoEstimates, episodeSettings, diagnostics, note });
     dialog.ShowDialog(this);
    }
   } finally {

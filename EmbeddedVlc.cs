@@ -7,7 +7,17 @@ using System.Drawing;
 
 // Bindings for the stable LibVLC 3 API supplied by the user's VLC installation.
 public sealed class EmbeddedVlc : IDisposable {
- IntPtr instance,player;static string loadedDirectory;
+ IntPtr instance,player,events;static string loadedDirectory;
+ volatile bool ended;
+ bool endEventAttached;
+ [UnmanagedFunctionPointer(CallingConvention.Cdecl)]delegate void MediaEvent(IntPtr data,IntPtr context);
+ readonly MediaEvent onEnded;
+ [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern IntPtr libvlc_media_player_event_manager(IntPtr p);
+ [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern int libvlc_event_attach(IntPtr manager,int type,MediaEvent callback,IntPtr context);
+ [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern void libvlc_event_detach(IntPtr manager,int type,MediaEvent callback,IntPtr context);
+ [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern void libvlc_media_player_set_time(IntPtr p,long time);
+ public bool EndReached {get{return ended;}}
+ public void SeekTo(long time){if(Seekable)libvlc_media_player_set_time(player,Math.Max(0,time));}
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
  [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern IntPtr libvlc_get_version();
  [DllImport("libvlc.dll",CallingConvention=CallingConvention.Cdecl)]static extern IntPtr libvlc_new(int argc,IntPtr argv);
@@ -47,7 +57,7 @@ public sealed class EmbeddedVlc : IDisposable {
  public void Subtitle(int id){libvlc_video_set_spu(player,id);}
  public void AddSubtitle(string uri){var ptr=Utf8(uri);try{if(libvlc_media_player_add_slave(player,0,ptr,1)!=0)throw new InvalidOperationException("Não foi possível carregar esta legenda.");}finally{Marshal.FreeHGlobal(ptr);}}
  public void Record(string url,string path,long start){PlayOptions(url,new[]{":sout=#duplicate{dst=std{access=file,mux=ts,dst='"+path.Replace("\\","/").Replace("'","")+"'},dst=display}",":sout-all",":start-time="+(Math.Max(0,start)/1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture)});}
- void PlayOptions(string url,string[] options){if(player==IntPtr.Zero)throw new ObjectDisposedException("EmbeddedVlc");var ptr=Utf8(url);IntPtr media;try{media=libvlc_media_new_location(instance,ptr);}finally{Marshal.FreeHGlobal(ptr);}if(media==IntPtr.Zero)throw new InvalidOperationException("Mídia indisponível.");try{foreach(var value in options){ptr=Utf8(value);try{libvlc_media_add_option(media,ptr);}finally{Marshal.FreeHGlobal(ptr);}}libvlc_media_player_set_media(player,media);}finally{libvlc_media_release(media);}if(libvlc_media_player_play(player)!=0)throw new InvalidOperationException("Não foi possível iniciar a mídia.");}
+ void PlayOptions(string url,string[] options){if(player==IntPtr.Zero)throw new ObjectDisposedException("EmbeddedVlc");var ptr=Utf8(url);IntPtr media;try{media=libvlc_media_new_location(instance,ptr);}finally{Marshal.FreeHGlobal(ptr);}if(media==IntPtr.Zero)throw new InvalidOperationException("Mídia indisponível.");try{foreach(var value in options){ptr=Utf8(value);try{libvlc_media_add_option(media,ptr);}finally{Marshal.FreeHGlobal(ptr);}}libvlc_media_player_set_media(player,media);ended=false;}finally{libvlc_media_release(media);}if(libvlc_media_player_play(player)!=0)throw new InvalidOperationException("Não foi possível iniciar a mídia.");}
  static IntPtr Utf8(string value){byte[] bytes=Encoding.UTF8.GetBytes(value+"\0");var ptr=Marshal.AllocHGlobal(bytes.Length);Marshal.Copy(bytes,0,ptr,bytes.Length);return ptr;}
  public EmbeddedVlc(string executable,bool test,bool headless=false){
   string directory=Path.GetFullPath(Path.GetDirectoryName(executable));
@@ -66,9 +76,12 @@ public sealed class EmbeddedVlc : IDisposable {
   finally{foreach(var ptr in pointers)if(ptr!=IntPtr.Zero)Marshal.FreeHGlobal(ptr);Marshal.FreeHGlobal(argv);}
   if(instance==IntPtr.Zero)throw new InvalidOperationException("O motor do VLC não conseguiu iniciar.");
   player=libvlc_media_player_new(instance);if(player==IntPtr.Zero){libvlc_release(instance);instance=IntPtr.Zero;throw new InvalidOperationException("Não foi possível criar o player interno.");}
+  onEnded=(eventData,context)=>{ended=true;};
+  events=libvlc_media_player_event_manager(player);
+  endEventAttached=events!=IntPtr.Zero && libvlc_event_attach(events,0x109,onEnded,IntPtr.Zero)==0;
  }
  public void SetWindow(IntPtr hwnd){if(player!=IntPtr.Zero){libvlc_media_player_set_hwnd(player,hwnd);libvlc_video_set_mouse_input(player,0);libvlc_video_set_key_input(player,0);}}
- public void Play(string url){if(player==IntPtr.Zero)throw new ObjectDisposedException("EmbeddedVlc");var ptr=Utf8(url);IntPtr media;try{media=libvlc_media_new_location(instance,ptr);}finally{Marshal.FreeHGlobal(ptr);}if(media==IntPtr.Zero)throw new InvalidOperationException("O VLC não conseguiu abrir a mídia.");try{libvlc_media_player_set_media(player,media);}finally{libvlc_media_release(media);}if(libvlc_media_player_play(player)!=0)throw new InvalidOperationException("Não foi possível iniciar a reprodução interna.");}
+ public void Play(string url){if(player==IntPtr.Zero)throw new ObjectDisposedException("EmbeddedVlc");var ptr=Utf8(url);IntPtr media;try{media=libvlc_media_new_location(instance,ptr);}finally{Marshal.FreeHGlobal(ptr);}if(media==IntPtr.Zero)throw new InvalidOperationException("O VLC não conseguiu abrir a mídia.");try{libvlc_media_player_set_media(player,media);ended=false;}finally{libvlc_media_release(media);}if(libvlc_media_player_play(player)!=0)throw new InvalidOperationException("Não foi possível iniciar a reprodução interna.");}
  // VLC 3 chapter offsets and durations are milliseconds (VLC 4 differs).
  [StructLayout(LayoutKind.Sequential)]struct NativeChapter {public long Start,Duration;public IntPtr Name;}
  public sealed class Chapter {public long Start,Duration;public string Name;}
@@ -99,9 +112,9 @@ public sealed class EmbeddedVlc : IDisposable {
  public long Length {get{return player==IntPtr.Zero?0:libvlc_media_player_get_length(player);}}
  public float Position {get{return player==IntPtr.Zero?0:libvlc_media_player_get_position(player);}set{if(Seekable)libvlc_media_player_set_position(player,Math.Max(0,Math.Min(1,value)));}}
  public void Pause(bool paused){if(player!=IntPtr.Zero)libvlc_media_player_set_pause(player,paused?1:0);}
- public void Stop(){if(player!=IntPtr.Zero)libvlc_media_player_stop(player);}
+ public void Stop(){ended=false;if(player!=IntPtr.Zero)libvlc_media_player_stop(player);}
  public void Volume(int value){if(player!=IntPtr.Zero)libvlc_audio_set_volume(player,Math.Max(0,Math.Min(100,value)));}
- public void Dispose(){if(player!=IntPtr.Zero){libvlc_media_player_stop(player);libvlc_media_player_release(player);player=IntPtr.Zero;}if(instance!=IntPtr.Zero){libvlc_release(instance);instance=IntPtr.Zero;}}
+ public void Dispose(){if(player!=IntPtr.Zero){if(endEventAttached){libvlc_event_detach(events,0x109,onEnded,IntPtr.Zero);endEventAttached=false;}libvlc_media_player_stop(player);libvlc_media_player_release(player);player=IntPtr.Zero;}if(instance!=IntPtr.Zero){libvlc_release(instance);instance=IntPtr.Zero;}}
  static void Four(BinaryWriter w,string value){w.Write(Encoding.ASCII.GetBytes(value));}
  static long List(BinaryWriter w,string type){Four(w,"LIST");long size=w.BaseStream.Position;w.Write(0);Four(w,type);return size;}
  static void Finish(BinaryWriter w,long size){long end=w.BaseStream.Position;w.BaseStream.Position=size;w.Write((int)(end-size-4));w.BaseStream.Position=end;}

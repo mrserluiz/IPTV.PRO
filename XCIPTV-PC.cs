@@ -17,7 +17,7 @@ using System.Runtime.InteropServices;
 
 public class Entry {
  public string Name, Id, Extension, Url, Category, Icon; public MediaDetails Details;public Entry FavoriteTarget;
- public EpisodeMarkers Markers; public int SeasonNumber, EpisodeNumber;
+ public EpisodeMarkers Markers; public int SeasonNumber, EpisodeNumber;public long DurationMs;
  public override string ToString(){return Name;}
 }
 public partial class XCIPTVPC : Form {
@@ -170,7 +170,7 @@ public partial class XCIPTVPC : Form {
   StopPlayback();
   host = null;
   password = null;
-  catalogs.Clear();
+  catalogs.Clear();seriesEpisodeQueues.Clear();
   ForgetSession();
   pass.Clear();
   entries.Clear();
@@ -340,7 +340,7 @@ public partial class XCIPTVPC : Form {
  void ToggleFavorite(){var e=items.SelectedItem as Entry;if(e!=null)ToggleFavorite(e,kind);}
  void ToggleFavorite(Entry e,string section){string key=FavoriteKey(e,section);bool added=favorites.Add(key);if(!added)favorites.Remove(key);try{File.WriteAllLines(Path.Combine(dataDir,"favorites.txt"),favorites);}catch{if(added)favorites.Remove(key);else favorites.Add(key);MessageBox.Show(this,"Não foi possível salvar os favoritos neste computador.","Favoritos");return;}status.Text=added?"Adicionado aos favoritos de "+(section=="vod"?"filmes":section=="series"?"séries":"TV ao vivo")+".":"Removido dos favoritos.";if(mode.SelectedIndex==3)Filter();SyncSidebar();items.Invalidate();}
  async void Play(){if(busy)return;var e=items.SelectedItem as Entry;if(e==null)return;if(guideMode){await Guide();return;}if(kind=="vod"||kind=="series"){await ShowDetails(e);return;}await StartMedia(e);}
- async Task LoadEpisodes(Entry series){Busy(true,"Carregando episódios…");try{object raw=series.Details==null?null:series.Details.Episodes;if(raw==null){var result=Dict(await Fetch(Api("get_series_info&series_id="+Esc(series.Id))));result.TryGetValue("episodes",out raw);}if(raw==null)throw new Exception("O servidor não retornou episódios.");var list=ParseEpisodes(raw,series);entries=list;episodes=true;categorySide.Enabled=false;search.Clear();Filter();Busy(false,list.Count+" episódios de "+series.Name);}catch(Exception ex){Busy(false,"Falha ao carregar episódios.");ShowError(ex);}}
+ async Task LoadEpisodes(Entry series){Busy(true,"Carregando episódios…");try{object raw=series.Details==null?null:series.Details.Episodes;if(raw==null){var result=Dict(await Fetch(Api("get_series_info&series_id="+Esc(series.Id))));result.TryGetValue("episodes",out raw);}if(raw==null)throw new Exception("O servidor não retornou episódios.");var list=ParseEpisodes(raw,series);if(list.Count==0)throw new Exception("O servidor não retornou episódios válidos.");RememberEpisodeQueue(series,list);entries=list;episodes=true;categorySide.Enabled=false;search.Clear();Filter();Busy(false,list.Count+" episódios de "+series.Name);}catch(Exception ex){Busy(false,"Falha ao carregar episódios.");ShowError(ex);}}
  static string Decode(string s){try{return Encoding.UTF8.GetString(Convert.FromBase64String(s));}catch{return s;}}
  async Task Guide(){var e=items.SelectedItem as Entry;if(e==null||e.Url!=null||host==null||kind!="live"||busy)return;Busy(true,"Carregando programação…");try{var result=Dict(await Fetch(Api("get_short_epg&stream_id="+Esc(e.Id)+"&limit=12")));object raw;var lines=new List<string>();if(result.TryGetValue("epg_listings",out raw))foreach(var row in Rows(raw)){var d=Dict(row);lines.Add(Get(d,"start")+" — "+Decode(Get(d,"title"))+Environment.NewLine+Decode(Get(d,"description")));}MessageBox.Show(lines.Count==0?"Sem programação disponível.":string.Join(Environment.NewLine+Environment.NewLine,lines),e.Name);Busy(false,"Programação consultada.");}catch(Exception ex){Busy(false,"Falha ao consultar programação.");ShowError(ex);}}
  async Task<bool> ImportM3u(){
